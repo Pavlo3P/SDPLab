@@ -220,19 +220,17 @@ def test_matrix_free_default_to_cvxpy_trace_convention():
     Guards the base materialization path, which QOTConstraintOp overrides and so
     the suite would otherwise never exercise.
     """
-    from spacecore import DenseVectorSpace, HermitianSpace, checked_method
+    from spacecore import DenseVectorSpace, HermitianSpace
 
     from sdplab.problem import MatrixFreeConstraintOp
 
     class DiagConstraintOp(MatrixFreeConstraintOp):
         """(A X)_i = X_ii, adjoint(y) = diag(y) -- a matrix-free MaxCut operator."""
 
-        @checked_method(in_space="domain", out_space="codomain")
-        def apply(self, X):
+        def _apply_core(self, X):
             return self.ops.diag(X)
 
-        @checked_method(in_space="codomain", out_space="domain")
-        def rapply(self, y):
+        def _rapply_core(self, y):
             return self.ops.diag(y)
 
         def tree_flatten(self):
@@ -266,10 +264,10 @@ def test_wrapped_constraint_op_delegates_and_matches_dense():
     class DiagLinOp(LinOp):
         """(A X)_i = X_ii, adjoint(y) = diag(y), with no stored tensor."""
 
-        def apply(self, X):
+        def _apply_core(self, X):
             return self.ops.diag(X)
 
-        def rapply(self, y):
+        def _rapply_core(self, y):
             return self.ops.diag(y)
 
         def tree_flatten(self):

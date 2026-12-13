@@ -67,7 +67,7 @@ class RegularizedSDPDualFunctional(Functional):
         r"""Return the dual slack :math:`\mathcal{A}^\dagger y - C` in ``dom``."""
         return self.problem.dual_slack(y)
 
-    def value(
+    def _value_core(
         self, y: Any, eps_val: float, normalized: bool = False, *args: Any, **kwargs: Any
     ) -> Any:
         r"""Return :math:`D_\varepsilon(y)` for strength ``eps_val``.
@@ -81,7 +81,7 @@ class RegularizedSDPDualFunctional(Functional):
         dual_val = self.problem.dual_objective(y)
         return dual_val - self.regularizer.legendre(self.slack(y), eps_val, normalized)
 
-    def value_and_grad(
+    def _value_and_grad_core(
         self, y: Any, eps_val: float, normalized: bool = False, *args: Any, **kwargs: Any
     ) -> Tuple[Any, Any]:
         r"""Return :math:`(D_\varepsilon(y), \nabla_y D_\varepsilon(y))`.
@@ -100,7 +100,7 @@ class RegularizedSDPDualFunctional(Functional):
         grad = cod.axpy(-1.0, self.problem.A.apply(reg_grad), self.problem.b)
         return val, grad
 
-    def grad(
+    def _grad_core(
         self, y: Any, eps_val: float, normalized: bool = False, *args: Any, **kwargs: Any
     ) -> Any:
         r"""Return :math:`\nabla_y D_\varepsilon(y)` alone."""
@@ -184,13 +184,13 @@ class BoundDualFunctional(Functional):
         self.eps_val = eps_val
         self.normalized = normalized
 
-    def value(self, y: Any, *args: Any, **kwargs: Any) -> Any:
+    def _value_core(self, y: Any, *args: Any, **kwargs: Any) -> Any:
         return self.base.value(y, self.eps_val, self.normalized)
 
-    def grad(self, y: Any, *args: Any, **kwargs: Any) -> Any:
+    def _grad_core(self, y: Any, *args: Any, **kwargs: Any) -> Any:
         return self.base.grad(y, self.eps_val, self.normalized)
 
-    def value_and_grad(self, y: Any, *args: Any, **kwargs: Any) -> Tuple[Any, Any]:
+    def _value_and_grad_core(self, y: Any, *args: Any, **kwargs: Any) -> Tuple[Any, Any]:
         return self.base.value_and_grad(y, self.eps_val, self.normalized)
 
     def primal_from_dual(self, y: Any, normalized: bool = True) -> Any:
