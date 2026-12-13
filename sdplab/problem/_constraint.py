@@ -154,13 +154,19 @@ class WrappedConstraintOp(MatrixFreeConstraintOp):
         super().__init__(op.dom, op.cod, ctx)
         self.op = op.convert(self.ctx)
 
-    def apply(self, x: Any) -> Any:
+    def _apply_core(self, x: Any) -> Any:
         """Apply the wrapped operator (its own membership checks still run)."""
         return self.op.apply(x)
 
-    def rapply(self, y: Any) -> Any:
+    def _rapply_core(self, y: Any) -> Any:
         """Apply the adjoint of the wrapped operator."""
         return self.op.rapply(y)
+
+    def _vapply_core(self, xs: Any) -> Any:
+        return self.op.vapply(xs)
+
+    def _rvapply_core(self, ys: Any) -> Any:
+        return self.op.rvapply(ys)
 
     def to_dense(self) -> DenseArray:
         """Delegate dense materialization, keeping any efficient override."""

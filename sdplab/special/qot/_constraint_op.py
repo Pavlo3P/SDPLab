@@ -48,7 +48,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from spacecore import DenseArray, HermitianSpace, SparseArray, StackedSpace, Context, checked_method, use_check_level
+from spacecore import DenseArray, HermitianSpace, SparseArray, Context, use_check_level
 
 from ...linalg import kron_sum
 from ...linalg.dense._ptrace import make_perm, _compute_ptraces
@@ -107,16 +107,15 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         rtol = float(rtol)
         enforce_herm = bool(enforce_herm)
 
-        dom = HermitianSpace(d ** N, atol=atol, rtol=rtol, enforce_herm=enforce_herm, ctx=ctx)
-        cod = StackedSpace(HermitianSpace(d, atol=atol, rtol=rtol, enforce_herm=enforce_herm, ctx=ctx), N, ctx=ctx)
+        dom = HermitianSpace(d ** N, ctx, atol=atol, rtol=rtol, enforce_herm=enforce_herm)
+        cod = HermitianSpace(d, ctx, atol=atol, rtol=rtol, enforce_herm=enforce_herm).stacked(N)
         super(QOTConstraintOp, self).__init__(dom, cod, ctx)
 
         self.d = d
         self.N = N
         self.perms = tuple(make_perm(i, self.N) for i in range(self.N))
 
-    @checked_method(in_space="domain", out_space="codomain")
-    def apply(self, X: DenseArray) -> DenseArray:
+    def _apply_core(self, X: DenseArray) -> DenseArray:
         r"""Return :math:`\mathcal{A}\Gamma`, the one-body marginals of ``X``.
 
         ``X`` is the numerical array representing
@@ -128,8 +127,7 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         """
         return _compute_ptraces(self.ctx, X, d=self.d, N=self.N, perms=self.perms)
 
-    @checked_method(in_space="codomain", out_space="domain")
-    def rapply(self, y: DenseArray) -> Any:
+    def _rapply_core(self, y: DenseArray) -> Any:
         r"""Apply the adjoint :math:`\mathcal{A}^\dagger` as a Kronecker sum.
 
         For :math:`y = (y_0, \ldots, y_{N-1}) \in \operatorname{cod}(\mathcal{A})`,
@@ -151,9 +149,6 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
             \operatorname{Tr}[(\mathcal{A}\Gamma)y]
             =
             \operatorname{Tr}[\Gamma(\mathcal{A}^\dagger y)].
-
-        The decorator already asserts codomain membership on entry and domain
-        membership on exit, so no explicit check is repeated here.
         """
         return kron_sum(self.ctx, y)
 

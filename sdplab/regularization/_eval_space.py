@@ -49,9 +49,7 @@ def create_eigval_space(
     """
     if isinstance(obj_space, StackedSpace):
         base_eig_space = create_eigval_space(obj_space.base)
-        # No ctx=: resolve from the already-real eigval base, so a complex
-        # parent context cannot re-complexify the leaf.
-        return StackedSpace(base_eig_space, obj_space.count)
+        return base_eig_space.stacked(obj_space.count)
 
     if isinstance(obj_space, TreeSpace):
         leaf_spaces = tuple(

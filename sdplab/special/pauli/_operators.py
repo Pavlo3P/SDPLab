@@ -183,6 +183,10 @@ class PauliString(ContextBound, PyTreeNode):
     structure when possible.
     """
 
+    identifier: str
+    phase: complex
+    _ctx: Context
+
     def __init__(
         self,
         identifier: str,
@@ -312,7 +316,8 @@ class PauliString(ContextBound, PyTreeNode):
 
     def materialize(self) -> DenseArray:
         """Return the full ``2^n x 2^n`` matrix for this Pauli string."""
-        mats = [self.ctx.ops.asarray(pauli_matrices[ch]) for ch in self.identifier]
+        dtype = self.ops.complex_dtype(self.dtype) if "Y" in self.identifier else self.dtype
+        mats = [self.ops.asarray(pauli_matrices[ch], dtype=dtype) for ch in self.identifier]
         out = reduce(self.ctx.ops.kron, mats)
         return self.phase * out if self.phase != 1 else out
 
@@ -421,7 +426,7 @@ class PauliString(ContextBound, PyTreeNode):
         return self.phase * Y if self.phase != 1 else Y
 
 
-@dataclass(init=False)
+@dataclass(init=False, eq=False)
 class PauliSum(ContextBound, PyTreeNode):
     r"""Symbolic linear combination of Pauli strings.
 
@@ -481,10 +486,14 @@ class PauliSum(ContextBound, PyTreeNode):
                 normalized_coeffs,
             )
 
-        self._n_qubits = n_qubits
-        self.terms = tuple(normalized_terms)
-        self.codes = tuple(term.codes for term in self.terms)
-        self.coeffs = self.ctx.ops.asarray(normalized_coeffs)
+        coeffs_array = self.ops.asarray(normalized_coeffs, dtype=self.ops.complex_dtype(self.dtype))
+        self._set_terms(tuple(normalized_terms), coeffs_array)
+
+    def _set_terms(self, terms: tuple[PauliString, ...], coeffs: DenseArray) -> None:
+        self._n_qubits = terms[0].n_qubits
+        self.terms = terms
+        self.codes = tuple(term.codes for term in terms)
+        self.coeffs = coeffs
 
     @property
     def n_qubits(self) -> int:
@@ -620,14 +629,18 @@ class PauliSum(ContextBound, PyTreeNode):
 
     def tree_flatten(self):
         """Return children and auxiliary data for JAX PyTree flattening."""
-        return (self.coeffs,), (self.terms, self.ctx)
+        return (self.coeffs,), (tuple(t.identifier for t in self.terms), self.ctx)
 
     @classmethod
     def tree_unflatten(cls, aux, children):
         """Rebuild a Pauli sum from JAX PyTree data."""
         (coeffs,) = children
-        terms, ctx = aux
-        return cls(terms, coeffs=coeffs, ctx=ctx, simplify=False)
+        labels, ctx = aux
+        # Coefficients already include the phases and can be JAX tracers.
+        obj = cls.__new__(cls)
+        ContextBound.__init__(obj, ctx)
+        obj._set_terms(tuple(PauliString(s, ctx=ctx) for s in labels), coeffs)
+        return obj
 
     @staticmethod
     def _simplify_terms(
@@ -654,7 +667,7 @@ class PauliSum(ContextBound, PyTreeNode):
         return out_terms, out_coeffs
 
     def _convert(self, ctx: Context) -> PauliSum:
-        return PauliSum(self.terms, coeffs=self.coeffs, ctx=self.ctx, simplify=False)
+        return PauliSum(self.terms, coeffs=self.coeffs, ctx=ctx, simplify=False)
 
     @classmethod
     def from_matrix(
@@ -689,8 +702,8 @@ class PauliSum(ContextBound, PyTreeNode):
             ctx:
                 Optional context.
             check_hermitian:
-                If True, validate that mat is Hermitian up to numerical
-                tolerance.
+                If True, check Hermiticity with absolute tolerance 1e-12,
+                independently of the coefficient cutoff.
 
         Returns:
             PauliSum:
@@ -717,6 +730,13 @@ class PauliSum(ContextBound, PyTreeNode):
                 f"Matrix dimension must be a positive power of 2, got {dim}."
             )
 
+        if not math.isfinite(tol) or tol < 0:
+            raise ValueError("tol must be finite and nonnegative.")
+        if not bool(ops.xp.all(ops.isfinite(A))):
+            raise ValueError("Matrix entries must be finite.")
+        if check_hermitian and not ops.allclose(A, ops.conj(ops.transpose(A)), atol=1e-12, rtol=0):
+            raise ValueError("Matrix must be Hermitian.")
+
         n_qubits = int(round(math.log2(dim)))
         if 2 ** n_qubits != dim:
             raise ValueError(
@@ -730,7 +750,7 @@ class PauliSum(ContextBound, PyTreeNode):
             label = "".join(word)
             P = PauliString(label, ctx=obj_ctx)
             # coeff = Tr(P A) / 2**n
-            coeff = ops.trace(P.materialize() @ A) / dim
+            coeff = ops.sum(ops.transpose(P.materialize()) * A) / dim
 
             # Hermitian A should give real coefficients in this basis.
             coeff_py = complex(coeff)
@@ -741,11 +761,9 @@ class PauliSum(ContextBound, PyTreeNode):
                 labels.append(label)
                 coeffs.append(coeff_py)
 
-        return cls(
-            terms=[PauliString(label, ctx=obj_ctx) for label in labels],
-            coeffs=coeffs,
-            ctx=obj_ctx,
-        )
+        if not labels:
+            return cls(["I" * n_qubits], [0.0], ctx=obj_ctx)
+        return cls(labels, coeffs, ctx=obj_ctx)
 
     def matmat(self, X: DenseArray) -> DenseArray:
         r"""

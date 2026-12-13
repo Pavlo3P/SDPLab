@@ -40,7 +40,8 @@ def test_normalized_flag_is_bounded_log_partition(np_ctx):
     eps = 1e-3
 
     # Free legendre overflows; the normalized one is the finite log-partition.
-    assert np.isinf(float(reg.legendre(X, eps)))                       # separable exp sum
+    with pytest.warns(RuntimeWarning, match="overflow encountered in exp"):
+        assert np.isinf(float(reg.legendre(X, eps)))
     leg = float(reg.legendre(X, eps, normalized=True))
     assert np.isfinite(leg)
     # eps*(logsumexp + 1): the trailing eps is what makes this the conjugate

@@ -81,7 +81,7 @@ from spacecore import (
     ArrayLike, Context,
     ContextBound, resolve_context_priority,
     DenseLinOp, SparseLinOp,
-    EuclideanJordanAlgebraSpace, HermitianSpace,
+    EuclideanJordanAlgebraSpace, HermitianSpace, JordanAlgebraSpace,
     InnerProductSpace, TreeElement, TreeSpace,
 )
 from spacecore.backend import PyTreeNode
@@ -93,7 +93,7 @@ from ._constraint import (
     SparseConstraintOp,
     WrappedConstraintOp,
 )
-from ._cost import Cost, ElementCost, HermitianCost
+from ._cost import Cost, ElementCost, HermitianCost, _as_arrays
 
 
 def as_member(space: InnerProductSpace, x: Any, ctx: Context) -> Any:
@@ -103,13 +103,8 @@ def as_member(space: InnerProductSpace, x: Any, ctx: Context) -> Any:
     :class:`~spacecore.TreeElement` values; validates membership according to
     the context's check level.
     """
-    if isinstance(x, TreeElement):
-        x = x.value
-    if isinstance(space, TreeSpace):
-        # Structural flatten, then move each leaf onto the target backend;
-        # convert_element would validate the leaves before converting them.
-        leaves = space.flatten_tree(x)
-        x = space.unflatten_tree(tuple(ctx.asarray(leaf) for leaf in leaves))
+    if isinstance(x, TreeElement) or isinstance(space, TreeSpace):
+        x = _as_arrays(space, x, ctx)
     else:
         if ctx.ops.is_sparse(x):
             raise TypeError(
@@ -171,7 +166,7 @@ def _dispatch_constraint(A: LinOp, ctx: Context) -> ConstraintOp:
     )
 
 
-@dataclass(init=False)
+@dataclass(init=False, eq=False)
 class SDPProblem(ContextBound, PyTreeNode):
     r"""Base representation of a conic problem with linear equality constraints.
 
@@ -228,23 +223,15 @@ class SDPProblem(ContextBound, PyTreeNode):
         ctx = resolve_context_priority(ctx, C, A, b)
         super(SDPProblem, self).__init__(ctx)
 
-        if not isinstance(A.dom, EuclideanJordanAlgebraSpace):
+        if not (isinstance(A.dom, JordanAlgebraSpace) and isinstance(A.dom, InnerProductSpace)):
             raise TypeError(
-                "SDPProblem requires a EuclideanJordanAlgebraSpace domain; "
+                "SDPProblem requires a Jordan algebra domain with an inner product; "
                 f"got {type(A.dom).__name__}."
-            )
-        if not A.dom.is_euclidean:
-            raise NotImplementedError(
-                "SDPProblem currently supports only Euclidean domains."
             )
         if not isinstance(A.cod, InnerProductSpace):
             raise TypeError(
                 "SDPProblem requires an InnerProductSpace codomain; "
                 f"got {type(A.cod).__name__}."
-            )
-        if not A.cod.is_euclidean:
-            raise NotImplementedError(
-                "SDPProblem currently supports only Euclidean codomains."
             )
 
         self.A = _dispatch_constraint(A, ctx)

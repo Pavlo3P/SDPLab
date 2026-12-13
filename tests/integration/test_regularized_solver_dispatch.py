@@ -153,12 +153,15 @@ def test_bound_normalization_reaches_the_solver(maxcut_functional):
     entropy = RegularizedSDPDualFunctional(
         maxcut_functional.problem, EntropyReg(maxcut_functional.problem.dom)
     )
-    bound = entropy.bind(EPS, normalized=True)
+    # Compare finite gradients. The free exponential overflows at EPS here.
+    bound = entropy.bind(0.5, normalized=True)
     assert bound.normalized is True
     # The gradient is the unit-trace recovery, so it differs from the free one.
     y = bound.domain.zeros()
-    free = np.asarray(bound.base.grad(y, EPS, False))
-    norm = np.asarray(bound.base.grad(y, EPS, True))
+    free = np.asarray(bound.base.grad(y, bound.eps_val, False))
+    norm = np.asarray(bound.grad(y))
+    np.testing.assert_allclose(norm, entropy.grad(y, bound.eps_val, True))
+    assert np.isfinite(free).all()
     assert not np.allclose(free, norm)
 
 

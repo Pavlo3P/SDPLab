@@ -45,7 +45,7 @@ SpaceElement = Any
 NEG_EIG_TOL = 1e-12
 
 
-@dataclass(init=False)
+@dataclass(init=False, eq=False)
 class Regularizer(ContextBound, PyTreeNode):
     r"""Base class for scalar spectral regularizers."""
 

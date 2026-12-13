@@ -96,7 +96,10 @@ def generate_random_qot(
 
     D = d ** N
 
-    proportions = np.asarray(proportions, dtype=float)
+    proportions = np.asarray(proportions)
+    if proportions.ndim != 1 or np.iscomplexobj(proportions):
+        raise ValueError("proportions must be a real vector")
+    proportions = proportions.astype(float, copy=False)
 
     if len(proportions) > D:
         raise ValueError("len(proportions) cannot exceed D = d ** N")

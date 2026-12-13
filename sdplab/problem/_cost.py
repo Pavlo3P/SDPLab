@@ -57,6 +57,19 @@ from spacecore import (
 MSpace = TypeVar("MSpace", bound=EuclideanJordanAlgebraSpace)
 
 
+def _as_arrays(space: InnerProductSpace, value: Any, ctx: Context) -> Any:
+    """Convert only terminal leaves, preserving nested spaces and array-like data."""
+    if isinstance(value, TreeElement):
+        value = value.value
+    if not isinstance(space, TreeSpace):
+        return ctx.asarray(value)
+    leaves = space.flatten_tree(value)
+    return space.unflatten_tree(tuple(
+        _as_arrays(subspace, leaf, ctx)
+        for subspace, leaf in zip(space.leaf_spaces, leaves)
+    ))
+
+
 class Cost(ContextBound, PyTreeNode, Generic[MSpace]):
     r"""Abstract cost :math:`X \mapsto \langle C, X\rangle` on a Jordan domain.
 
@@ -80,11 +93,6 @@ class Cost(ContextBound, PyTreeNode, Generic[MSpace]):
         super().__init__(resolved_ctx)
 
         self.space = space.convert(resolved_ctx)
-
-        if not self.space.is_euclidean:
-            raise NotImplementedError(
-                "Cost currently supports only Euclidean Jordan domains."
-            )
 
     @abstractmethod
     def inner(self, X: Any) -> Any:
@@ -130,17 +138,7 @@ class ElementCost(Cost[EuclideanJordanAlgebraSpace]):
         resolved_ctx = resolve_context_priority(ctx, space)
         super().__init__(space, resolved_ctx)
 
-        if isinstance(value, TreeElement):
-            value = value.value
-        if isinstance(self.space, TreeSpace):
-            # Structural flatten, then move each leaf onto the target backend;
-            # convert_element would validate the leaves before converting them.
-            leaves = self.space.flatten_tree(value)
-            value = self.space.unflatten_tree(
-                tuple(self.ctx.asarray(leaf) for leaf in leaves)
-            )
-        else:
-            value = self.ctx.asarray(value)
+        value = _as_arrays(self.space, value, self.ctx)
         self.space.check_member(value)
         self._value = value
 
@@ -255,7 +253,11 @@ class HermitianCost(Cost[HermitianSpace]):
 
     def matvec_batch(self, xs: Any) -> Any:
         """Apply the cost independently over leading batch axes."""
-        return self.operator.vapply(xs)
+        n = self.space.n
+        if xs.ndim < 2 or xs.shape[-1] != n:
+            raise ValueError(f"Expected a batch of length-{n} vectors, got {xs.shape}.")
+        # SpaceCore takes one leading copy axis. Restore the caller's batch shape.
+        return self.operator.vapply(xs.reshape((-1, n))).reshape(xs.shape)
 
     @classmethod
     def from_dense(

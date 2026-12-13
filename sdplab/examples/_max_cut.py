@@ -22,7 +22,6 @@ from spacecore import (
     HermitianSpace,
     LinOp,
     NumpyOps,
-    checked_method,
     use_check_level,
 )
 
@@ -41,15 +40,18 @@ class MaxCutOperator(LinOp[HermitianSpace, DenseVectorSpace]):
     :math:`\operatorname{Tr}[(\mathcal{A}X)y] = \operatorname{Tr}[X \operatorname{diag}(y)]`.
     """
 
-    @checked_method(in_space="domain", out_space="codomain")
-    def apply(self, X: DenseArray) -> DenseArray:
+    def _apply_core(self, X: DenseArray) -> DenseArray:
         r"""Return :math:`\mathcal{A}X = \operatorname{diag}(X)`, the diagonal of ``X``."""
-        return self.ops.diag(X)
+        return self.ops.diagonal(X)
 
-    @checked_method(in_space="codomain", out_space="domain")
-    def rapply(self, y: DenseArray) -> DenseArray:
+    _vapply_core = _apply_core
+
+    def _rapply_core(self, y: DenseArray) -> DenseArray:
         r"""Return :math:`\mathcal{A}^\dagger y = \operatorname{diag}(y)`."""
         return self.ops.diag(y)
+
+    def _rvapply_core(self, ys: DenseArray) -> DenseArray:
+        return ys[..., None] * self.ops.eye(self.dom.n, dtype=self.dtype)
 
     def to_dense(self) -> DenseArray:
         r"""Return the operator tensor of shape ``codomain.shape + domain.shape``.

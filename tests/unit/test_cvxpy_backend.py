@@ -81,6 +81,10 @@ def test_qot_generic_backend_matches_dedicated_dual_solver():
     X, y = run_cvxpy_solver(qot, solver="CLARABEL")
     prim_ref, dual_ref = solve_qot_dual(qot, solver="CLARABEL")
 
+    np.testing.assert_allclose(prim_ref, prim_ref.conj().T, atol=1e-8)
+    assert np.linalg.eigvalsh(prim_ref).min() >= -1e-6
+    np.testing.assert_allclose(qot.A.apply(prim_ref), qot.b, atol=1e-5)
+
     # Two *different* formulations of the same SDP, each solved to CLARABEL's
     # default tolerance -- the per-constraint encoding and the bespoke dual --
     # so agreement is bounded by solver accuracy, not by the encoding. CLARABEL

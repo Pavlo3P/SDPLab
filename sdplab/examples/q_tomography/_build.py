@@ -109,7 +109,7 @@ def generate_qubit_tomography(
         raise ValueError(
             f"b_obs has length {b_obs.shape[0]}, but M has {M.shape[0]} observables."
         )
-    if not np.allclose(M, np.conj(np.swapaxes(M, -1, -2)), atol=1e-10):
+    if not np.allclose(M, np.conj(np.swapaxes(M, -1, -2)), atol=atol, rtol=rtol):
         raise ValueError("every observable M[i] must be Hermitian.")
 
     m, d = M.shape[0], M.shape[-1]
