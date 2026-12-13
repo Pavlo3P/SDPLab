@@ -39,3 +39,30 @@ def test_cost_preserves_leading_axes():
         np.testing.assert_allclose(cost.matvec_batch(xs), xs @ matrix.T)
         with pytest.raises(ValueError):
             cost.matvec_batch(xs.reshape(3, 4, 2))
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+def test_compiled_kron_sum_handles_a_change_of_site_count(backend):
+    module = pytest.importorskip(backend)
+    import spacecore as sc
+    from sdplab.linalg.dense import kron_sum
+
+    ops = getattr(sc, {"numpy": "NumpyOps", "jax": "JaxOps", "torch": "TorchOps"}[backend])
+    ctx = sc.Context(ops(), dtype="complex128")
+
+    def adjoint(y):
+        return kron_sum(ctx, y)
+
+    # Reuse one callable so Torch sees a symbolic site count on the second trace.
+    if backend == "torch":
+        adjoint = module.compile(adjoint, fullgraph=True, backend="eager")
+    elif backend == "jax":
+        adjoint = module.jit(adjoint)
+    for n, d in [(3, 2), (2, 3), (1, 2)]:
+        u = np.arange(n * d * d).reshape(n, d, d)
+        blocks = u + u.transpose(0, 2, 1) + 1j * (u - u.transpose(0, 2, 1))
+        expected = sum(
+            np.kron(np.kron(np.eye(d**i), block), np.eye(d**(n - 1 - i)))
+            for i, block in enumerate(blocks)
+        )
+        np.testing.assert_array_equal(adjoint(ctx.asarray(blocks)), expected)
