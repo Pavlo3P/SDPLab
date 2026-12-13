@@ -131,6 +131,15 @@ class Regularizer(ContextBound, PyTreeNode):
         eigvals = self.eigval_space.spectral_apply(eigvals, self.phi)
         return self._trace(eigvals) * val
 
+    def _scaled_spectrum(self, eigvals: SpaceElement, val: float, normalized: bool):
+        # A fixed trace makes a common shift additive in the value and invisible to the gradient.
+        # Center before scaling so that the normalization survives small strengths in float32.
+        space = self.eigval_space
+        if not normalized:
+            return space.scale(1.0 / val, eigvals), 0.0
+        shift = self.ops.max(space.flatten(eigvals))
+        return space.spectral_apply(eigvals, lambda ev: (ev - shift) / val), shift
+
     def legendre(
         self, X: SpaceElement, val: float, normalized: bool = False
     ) -> DenseArray:
@@ -144,10 +153,8 @@ class Regularizer(ContextBound, PyTreeNode):
         unit-trace recovery. The two are different functions, not two scalings
         of one: see :meth:`_normalized_legendre`.
         """
-        scaled = self.eigval_space.scale(1.0 / val, self._eigvals(X))
-        if normalized:
-            return self._normalized_legendre(scaled, val)
-        return self._trace(self.eigval_space.spectral_apply(scaled, self.phi_star)) * val
+        shift, value, _ = self._legendre_parts(X, val, normalized, gradient=False)
+        return shift + value
 
     def _log_partition(self, scaled: SpaceElement) -> DenseArray:
         r"""Return :math:`\log \operatorname{Tr}\exp(\log\psi'(\text{scaled}))`,
@@ -192,24 +199,34 @@ class Regularizer(ContextBound, PyTreeNode):
         unit-trace recovery. Optimizers that line-search on the value therefore
         descend the function they are evaluating either way.
         """
-        eigvals, recon = self._decompose(X)
-        scaled = self.eigval_space.scale(1.0 / val, eigvals)
-        if normalized:
-            legendre = self._normalized_legendre(scaled, val)
-            grad_eigvals = self._grad_robust_normalization(scaled)
+        shift, value, grad = self._legendre_parts(X, val, normalized, gradient=True)
+        return shift + value, grad
+
+    def _legendre_parts(self, X, val, normalized, *, gradient):
+        """Keep the trace shift separate so the dual can cancel it without losing the value."""
+        if gradient:
+            eigvals, recon = self._decompose(X)
         else:
-            legendre = self._trace(
-                self.eigval_space.spectral_apply(scaled, self.phi_star)
-            ) * val
-            grad_eigvals = self.eigval_space.spectral_apply(scaled, self.phi_star_prime)
-        return legendre, self._reconstruct(grad_eigvals, recon)
+            eigvals = self._eigvals(X)
+        scaled, shift = self._scaled_spectrum(eigvals, val, normalized)
+        if normalized:
+            value = self._normalized_legendre(scaled, val)
+        else:
+            value = self._trace(self.eigval_space.spectral_apply(scaled, self.phi_star)) * val
+        grad = self._recover(scaled, recon, normalized) if gradient else None
+        return shift, value, grad
 
     def phi_star_prime_matrix(
         self, X: ArrayLike, val: float, normalized: bool = True
     ) -> ArrayLike:
         r"""Return the primal matrix :math:`(\varphi^*)'(X / \varepsilon)`."""
         eigvals, recon = self._decompose(X)
-        scaled = self.eigval_space.scale(1.0 / val, eigvals)
+        # A custom rescaling with no fixed-trace conjugate need not be shift invariant.
+        fixed_trace = normalized and type(self)._normalized_legendre is not Regularizer._normalized_legendre
+        scaled, _ = self._scaled_spectrum(eigvals, val, fixed_trace)
+        return self._recover(scaled, recon, normalized)
+
+    def _recover(self, scaled, recon, normalized):
         if normalized:
             grad_eigvals = self._grad_robust_normalization(scaled)
         else:
