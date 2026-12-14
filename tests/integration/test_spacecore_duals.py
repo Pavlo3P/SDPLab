@@ -68,3 +68,28 @@ def test_uniform_qot_is_stationary_after_a_common_potential_shift(backend, dtype
         )
         assert result.converged and result.num_iters == 0
         np.testing.assert_allclose(result.final_loss, expected, rtol=2e-6)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+@sc.use_check_level("none")
+def test_recovery_uses_bound_normalization_unless_overridden(backend):
+    module = pytest.importorskip(backend)
+    ops = getattr(sc, {"numpy": "NumpyOps", "jax": "JaxOps", "torch": "TorchOps"}[backend])
+    ctx = sc.Context(ops(), dtype="complex64")
+    A = QOTConstraintOp(d=2, N=2, ctx=ctx)
+    eye = ctx.asarray(np.eye(4))
+    p = SDPProblem(A.domain.zeros(), A, A.apply(eye), ctx=ctx)
+    dual = RegularizedSDPDualFunctional(p, EntropyReg(p.dom))
+    free = dual.bind(1.0)
+    fixed = dual.bind(1.0, normalized=True)
+
+    def recover(y):
+        return (free.primal_from_dual(y), fixed.primal_from_dual(y),
+                free.primal_from_dual(y, True), fixed.primal_from_dual(y, normalized=False))
+
+    if backend == "jax":
+        recover = module.jit(recover)
+    if backend == "torch":
+        recover = module.compile(recover, fullgraph=True, backend="eager")
+    for x, target in zip(recover(p.cod.zeros()), (eye, eye / 4, eye / 4, eye)):
+        np.testing.assert_allclose(x, target, atol=1e-6)

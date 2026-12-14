@@ -182,8 +182,10 @@ class BoundDualFunctional(Functional):
     def _value_and_grad_core(self, y: Any, *args: Any, **kwargs: Any) -> Tuple[Any, Any]:
         return self.base._value_and_grad_core(y, self.eps_val, self.normalized)
 
-    def primal_from_dual(self, y: Any, normalized: bool = True) -> Any:
-        """Recover the primal element from a dual iterate at the bound ε."""
+    def primal_from_dual(self, y: Any, normalized: bool | None = None) -> Any:
+        """Recover the bound problem's primal unless the caller selects the other form."""
+        if normalized is None:
+            normalized = self.normalized
         return self.base.primal_from_dual(y, self.eps_val, normalized)
 
     def _convert(self, new_ctx: Context) -> "BoundDualFunctional":
