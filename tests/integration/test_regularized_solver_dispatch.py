@@ -3,8 +3,8 @@
 The dispatcher consumes a :class:`BoundDualFunctional` -- ε and the
 normalization travel with the functional -- routes to spacecore's
 ``minimize_scipy``/``minimize_optax``, and reports the MAXIMIZED dual value
-``D_eps`` in ``final_loss``/``loss_history``. All duals and primals are plain
-space elements.
+``D_eps`` in ``final_loss``/``loss_history``. All duals and primals are
+SpaceCore elements.
 """
 
 from __future__ import annotations
@@ -82,7 +82,8 @@ def test_scipy_route_raw_is_scipy_optimize_result(scipy_result):
     assert isinstance(scipy_result.raw, scipy_optimize.OptimizeResult)
     # spacecore_optimize.minimize_scipy attaches the decoded space element to the result.
     assert hasattr(scipy_result.raw, "x_element")
-    assert scipy_result.dual.shape == (8,)
+    assert scipy_result.dual is scipy_result.raw.x_element
+    assert scipy_result.dual.value.shape == (8,)
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +109,7 @@ def test_optax_lbfgs_route_matches_scipy_route(jax_maxcut_functional, scipy_resu
     assert result.grad_norm_history is not None
     assert len(result.grad_norm_history) == len(result.loss_history)
     assert isinstance(result.raw, OptaxResult)
+    assert result.dual.space == jax_maxcut_functional.domain
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +132,7 @@ def test_auto_dispatch_jax_uses_optax(jax_maxcut_functional):
         jax_maxcut_functional.bind(EPS), max_iter=10, tol=1e-8, verbose=0
     )
     assert isinstance(result.raw, OptaxResult)
+    assert result.dual.space == jax_maxcut_functional.domain
 
 
 # ---------------------------------------------------------------------------
@@ -153,12 +156,15 @@ def test_bound_normalization_reaches_the_solver(maxcut_functional):
     entropy = RegularizedSDPDualFunctional(
         maxcut_functional.problem, EntropyReg(maxcut_functional.problem.dom)
     )
-    bound = entropy.bind(EPS, normalized=True)
+    # Compare finite gradients. The free exponential overflows at EPS here.
+    bound = entropy.bind(0.5, normalized=True)
     assert bound.normalized is True
     # The gradient is the unit-trace recovery, so it differs from the free one.
     y = bound.domain.zeros()
-    free = np.asarray(bound.base.grad(y, EPS, False))
-    norm = np.asarray(bound.base.grad(y, EPS, True))
+    free = bound.base.grad(y, bound.eps_val, False).value
+    norm = bound.grad(y).value
+    np.testing.assert_allclose(norm, entropy.grad(y, bound.eps_val, True).value)
+    assert np.isfinite(free).all()
     assert not np.allclose(free, norm)
 
 

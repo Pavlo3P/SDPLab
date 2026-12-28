@@ -48,7 +48,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from spacecore import DenseArray, HermitianSpace, SparseArray, StackedSpace, Context, checked_method, use_check_level
+from spacecore import DenseArray, Element, HermitianSpace, SparseArray, Context, use_check_level
 
 from ...linalg import kron_sum
 from ...linalg.dense._ptrace import make_perm, _compute_ptraces
@@ -83,8 +83,8 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
                  *,
                  d: int,
                  N: int,
-                 atol: float = 0.0,
-                 rtol: float = 0.0,
+                 atol: float | None = None,
+                 rtol: float | None = None,
                  enforce_herm: bool = True,
                  ctx: Context | str | None = None
                  ):
@@ -103,20 +103,17 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         if N <= 0 or type(N) is not int:
             raise ValueError("N must be positive integer.")
 
-        atol = float(atol)
-        rtol = float(rtol)
         enforce_herm = bool(enforce_herm)
 
-        dom = HermitianSpace(d ** N, atol=atol, rtol=rtol, enforce_herm=enforce_herm, ctx=ctx)
-        cod = StackedSpace(HermitianSpace(d, atol=atol, rtol=rtol, enforce_herm=enforce_herm, ctx=ctx), N, ctx=ctx)
+        dom = HermitianSpace(d ** N, ctx, atol=atol, rtol=rtol, enforce_herm=enforce_herm)
+        cod = HermitianSpace(d, ctx, atol=atol, rtol=rtol, enforce_herm=enforce_herm).stacked(N)
         super(QOTConstraintOp, self).__init__(dom, cod, ctx)
 
         self.d = d
         self.N = N
         self.perms = tuple(make_perm(i, self.N) for i in range(self.N))
 
-    @checked_method(in_space="domain", out_space="codomain")
-    def apply(self, X: DenseArray) -> DenseArray:
+    def _apply_core(self, X: DenseArray) -> DenseArray:
         r"""Return :math:`\mathcal{A}\Gamma`, the one-body marginals of ``X``.
 
         ``X`` is the numerical array representing
@@ -128,8 +125,7 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         """
         return _compute_ptraces(self.ctx, X, d=self.d, N=self.N, perms=self.perms)
 
-    @checked_method(in_space="codomain", out_space="domain")
-    def rapply(self, y: DenseArray) -> Any:
+    def _rapply_core(self, y: DenseArray) -> Any:
         r"""Apply the adjoint :math:`\mathcal{A}^\dagger` as a Kronecker sum.
 
         For :math:`y = (y_0, \ldots, y_{N-1}) \in \operatorname{cod}(\mathcal{A})`,
@@ -151,9 +147,6 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
             \operatorname{Tr}[(\mathcal{A}\Gamma)y]
             =
             \operatorname{Tr}[\Gamma(\mathcal{A}^\dagger y)].
-
-        The decorator already asserts codomain membership on entry and domain
-        membership on exit, so no explicit check is repeated here.
         """
         return kron_sum(self.ctx, y)
 
@@ -359,7 +352,7 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         self._generator_cache = self.ops.asarray(rows, dtype=self.dtype)
         return self._generator_cache
 
-    def dual_from_cvxpy(self, y: DenseArray) -> DenseArray:
+    def dual_from_cvxpy(self, y: DenseArray) -> Element:
         r"""Reassemble marginal dual blocks from per-constraint scalar duals.
 
         Inverse of the row layout of :meth:`to_cvxpy` / :meth:`rhs_to_cvxpy`:
@@ -372,12 +365,12 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         ops = self.ops
         H = self._generator_matrices()
         coeffs = ops.reshape(ops.asarray(y, dtype=self.dtype), (self.N, -1))
-        return ops.einsum("kg,gab->kab", coeffs, H)
+        return self.cod.element(ops.einsum("kg,gab->kab", coeffs, H))
 
-    def rhs_to_cvxpy(self, rhs: DenseArray) -> DenseArray:
+    def rhs_to_cvxpy(self, rhs: Element) -> DenseArray:
         r"""Return the real right-hand side ``b`` matching :meth:`to_cvxpy`.
 
-        ``rhs`` is the stacked codomain array ``(N, d, d)`` of Hermitian
+        ``rhs`` is the stacked codomain element ``(N, d, d)`` of Hermitian
         one-body marginals :math:`\gamma_k`. The returned real vector ``b`` has
         length ``m`` (the number of matrices from :meth:`to_cvxpy`) with
         :math:`b_{(k,\alpha)} = \operatorname{Tr}[H_\alpha^{(k)} \gamma_k]`, laid
@@ -390,8 +383,7 @@ class QOTConstraintOp(MatrixFreeConstraintOp):
         what tracing against the generator performs.
         """
         ops = self.ops
-        self.cod.check_member(rhs)
-        gamma = ops.reshape(ops.asarray(rhs, dtype=self.dtype), (self.N, self.d, self.d))
+        gamma = self.cod._unwrap(rhs)
         H = self._generator_matrices()
         # Tr[H_a gamma_k] = sum_{ab} H[a,b] gamma[b,a]; real by construction
         # because every generator is Hermitian and every gamma_k is.

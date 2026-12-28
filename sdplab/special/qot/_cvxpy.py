@@ -74,15 +74,16 @@ def solve_qot_dual(
     if not isinstance(qot.A, QOTConstraintOp):
         raise TypeError("Input problem is not Quantum Optimal Transport.")
 
-    np_ctx = Context(ops=NumpyOps(), dtype=qot.ctx.dtype)
+    dtype = np.complex128 if qot.ops.is_complex_dtype(qot.dtype) else np.float64
+    np_ctx = Context(ops=NumpyOps(), dtype=dtype)
     problem = qot.convert(np_ctx)
 
     C = cp.Constant(np.asarray(problem.C.to_dense()))
-    marginals = np.asarray(problem.b)
+    marginals = np.asarray(problem.b.value)
 
     d = problem.A.d
     N = problem.A.N
-    is_complex = np.iscomplexobj(C) or np.iscomplexobj(marginals)
+    is_complex = C.is_complex() or np.iscomplexobj(marginals)
 
     if is_complex:
         U = [cp.Variable((d, d), hermitian=True) for _ in range(N)]
@@ -92,7 +93,7 @@ def solve_qot_dual(
         obj = cp.Maximize(cp.sum([cp.trace(Uk @ cp.Constant(Rk)) for Uk, Rk in zip(U, marginals)]))
 
     # ----------- build K = sum_k I⊗...⊗U_k⊗...⊗I -----------
-    eye = cp.Constant(np.eye(d, d, dtype=qot.ctx.dtype))
+    eye = cp.Constant(np.eye(d, d, dtype=dtype))
     def kron_chain(k: int) -> cp.Expression:
         r"""Return the Kronecker embedding of the ``k``-th dual block."""
         expr = None
@@ -102,18 +103,26 @@ def solve_qot_dual(
         return expr
 
     K = sum(kron_chain(k) for k in range(N))
-    constraints = [C - K >> 0]
+    slack = C - K
+    if is_complex:
+        # Keep the entire real multiplier. Its diagonal blocks need not coincide.
+        re, im = cp.real(slack), cp.imag(slack)
+        slack = cp.bmat([[re, -im], [im, re]])
+    cone = slack >> 0
 
-    prob = cp.Problem(obj, constraints)
+    prob = cp.Problem(obj, [cone])
     prob.solve(solver=solver, verbose=verbose, *args, **kwargs)
 
-    if U[0].value is None:
-        raise ValueError(f'{solver} solver did not return a solution.')
+    if (prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
+            or cone.dual_value is None or any(Uk.value is None for Uk in U)):
+        raise ValueError(f"{solver} solver did not return a solution ({prob.status}).")
 
-    # The dual of the PSD constraint is the coupling itself; cvxpy returns it
-    # already correctly scaled for a complex Hermitian cone, so it is used as is.
-    primal = qot.ctx.asarray(np.asarray(constraints[0].dual_value))
-
+    X = np.asarray(cone.dual_value)
+    if is_complex:
+        # Adjoint of the real block embedding, valid even without block symmetry.
+        n = C.shape[0]
+        X = X[:n, :n] + X[n:, n:] + 1j * (X[n:, :n] - X[:n, n:])
+    primal = qot.ctx.asarray(X)
     dual = qot.ctx.asarray(np.stack([np.asarray(Uk.value) for Uk in U], axis=0))
 
-    return primal, dual
+    return qot.dom.element(primal), qot.cod.element(dual)

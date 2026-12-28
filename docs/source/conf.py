@@ -4,6 +4,7 @@ import os
 import sys
 from datetime import date
 from pathlib import Path
+from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, os.path.abspath(ROOT))
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.abspath(ROOT))
 project = "SDPLab"
 author = "Pavlo Pelikh"
 copyright = f"{date.today().year}, {author}"
-release = "0.0.0"
+release = run_path(str(ROOT / "sdplab/_version.py"))["__version__"]
 
 extensions = [
     "sphinx.ext.autodoc",

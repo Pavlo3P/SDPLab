@@ -54,7 +54,7 @@ def run_regularized_solver(
     Args:
         problem: The :class:`BoundDualFunctional` to maximize; its ``eps_val``
             and ``normalized`` select the strength and the primal recovery.
-        init_dual: Initial dual iterate, a plain ``cod`` element. Defaults to
+        init_dual: Initial dual iterate, an element of ``problem.domain``. Defaults to
             zeros.
         method: ``"scipy"`` or ``"optax"``. ``None`` selects ``"optax"`` on a
             JAX backend and ``"scipy"`` otherwise.

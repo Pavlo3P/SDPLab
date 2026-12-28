@@ -81,18 +81,16 @@ class QuadraticReg(Regularizer):
         the limit :math:`\varphi(0)=0` rather than out of domain.
         """
         ops = self.ctx.ops
-        safe = ops.maximum(x, 0.)
+        safe = self.phi_star_prime(x)
         return ops.where(x >= -NEG_EIG_TOL, safe ** 2 / 2, float("inf"))
 
     def phi_star(self, x: DenseArray) -> DenseArray:
         r"""Return :math:`\psi(x) = \max\{x, 0\}^2 / 2` elementwise."""
-        ops = self.ctx.ops
-        return ops.maximum(x, 0.) ** 2 / 2
+        return self.phi_star_prime(x) ** 2 / 2
 
     def phi_star_prime(self, x: DenseArray) -> DenseArray:
         r"""Return :math:`\psi'(x) = \max\{x, 0\}` elementwise."""
-        ops = self.ctx.ops
-        return ops.maximum(x, 0.)
+        return self.ops.clip(x, min=0.)
 
     def log_phi_star_prime(self, x: DenseArray) -> DenseArray:
         r"""Return :math:`\log(\psi'(x))` elementwise.
@@ -126,16 +124,11 @@ class QuadraticReg(Regularizer):
         which keeps this traceable.
         """
         ops = self.ops
-        u = self.eigval_space.flatten(scaled)
-        n = int(ops.shape(u)[-1])
-
-        rev = ops.asarray(list(range(n - 1, -1, -1)))
-        desc = ops.take(ops.sort(u), rev)                  # descending spectrum
-        # ops has no cumsum; a lower-triangular ones matrix does it in one einsum.
-        tri = ops.asarray([[1.0 if j <= i else 0.0 for j in range(n)]
-                           for i in range(n)])
-        css = ops.einsum("ij,j->i", tri, desc)
-        k_idx = ops.asarray([float(i + 1) for i in range(n)])
+        u = self.eigval_space._flatten_core(scaled)
+        desc = -ops.sort(-u)
+        # Native prefix sums keep the spectrum dtype and avoid a dense triangular matrix.
+        css = desc.cumsum(0)
+        k_idx = ops.ones_like(desc).cumsum(0)
 
         active = desc > (css - 1.0) / k_idx
         size = ops.sum(ops.where(active, 1.0, 0.0))
@@ -151,7 +144,7 @@ class QuadraticReg(Regularizer):
         returns a true value/gradient pair.
         """
         tau = self._simplex_threshold(scaled)
-        shifted = self.eigval_space.spectral_apply(
+        shifted = self.eigval_space._spectral_apply_core(
             scaled, lambda ev: self.phi_star(ev - tau)
         )
         return (tau + self._trace(shifted)) * val
@@ -164,6 +157,6 @@ class QuadraticReg(Regularizer):
         a full-rank spectrum divided by its trace.
         """
         tau = self._simplex_threshold(scaled)
-        return self.eigval_space.spectral_apply(
+        return self.eigval_space._spectral_apply_core(
             scaled, lambda ev: self.phi_star_prime(ev - tau)
         )

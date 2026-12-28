@@ -22,13 +22,6 @@ from ._base import Regularizer
 from ..problem import SDPProblem
 
 
-def _logsumexp(x):
-    import numpy as np
-
-    m = float(np.max(x))
-    return m + float(np.log(np.sum(np.exp(np.asarray(x) - m))))
-
-
 class RegularizedSDPDualFunctional(Functional):
     r"""Smooth regularized dual objective of a conic problem as a :class:`Functional`.
 
@@ -45,8 +38,8 @@ class RegularizedSDPDualFunctional(Functional):
           \right],
         \qquad y \in \operatorname{cod}(\mathcal{A}).
 
-    Arguments and results are plain space elements (arrays, or raw trees on a
-    :class:`~spacecore.TreeSpace` codomain). This always reports the
+    Iterates and gradients are :class:`~spacecore.Element` objects of the
+    constraint codomain. This always reports the
     *maximization* objective; sign handling for minimizing optimizers lives on
     the bound view. :math:`\varepsilon` is supplied per call so a continuation
     schedule can vary it without rebuilding the functional; :meth:`bind` fixes
@@ -62,12 +55,15 @@ class RegularizedSDPDualFunctional(Functional):
         super(RegularizedSDPDualFunctional, self).__init__(problem.cod, ctx)
         self.problem = problem.convert(self.ctx)
         self.regularizer = regularizer.convert(self.ctx)
+        # Shared cores exchange payloads directly, so their spaces must agree.
+        if self.regularizer.space != self.problem.dom:
+            raise ValueError("The regularizer must act on the primal domain.")
 
     def slack(self, y: Any) -> Any:
         r"""Return the dual slack :math:`\mathcal{A}^\dagger y - C` in ``dom``."""
         return self.problem.dual_slack(y)
 
-    def value(
+    def _value_core(
         self, y: Any, eps_val: float, normalized: bool = False, *args: Any, **kwargs: Any
     ) -> Any:
         r"""Return :math:`D_\varepsilon(y)` for strength ``eps_val``.
@@ -78,10 +74,14 @@ class RegularizedSDPDualFunctional(Functional):
         :meth:`bind` guarantees. The trailing ``*args``/``**kwargs`` keep this
         compatible with :class:`~spacecore.Functional` (``__call__``).
         """
-        dual_val = self.problem.dual_objective(y)
-        return dual_val - self.regularizer.legendre(self.slack(y), eps_val, normalized)
+        dual_val = self.problem._dual_objective_core(y)
+        shift, value, _ = self.regularizer._legendre_parts(
+            self.problem._dual_slack_core(y), eps_val, normalized, gradient=False
+        )
+        # Cancel the common shift before subtracting the small regularization term.
+        return (dual_val - shift) - value
 
-    def value_and_grad(
+    def _value_and_grad_core(
         self, y: Any, eps_val: float, normalized: bool = False, *args: Any, **kwargs: Any
     ) -> Tuple[Any, Any]:
         r"""Return :math:`(D_\varepsilon(y), \nabla_y D_\varepsilon(y))`.
@@ -92,19 +92,19 @@ class RegularizedSDPDualFunctional(Functional):
         and is pushed through :math:`\mathcal{A}` before combining with ``b``.
         """
         cod = self.problem.cod
-        dual_val = self.problem.dual_objective(y)
-        reg_val, reg_grad = self.regularizer.legendre_and_grad(
-            self.slack(y), eps_val, normalized
+        dual_val = self.problem._dual_objective_core(y)
+        shift, reg_val, reg_grad = self.regularizer._legendre_parts(
+            self.problem._dual_slack_core(y), eps_val, normalized, gradient=True
         )
-        val = dual_val - reg_val
-        grad = cod.axpy(-1.0, self.problem.A.apply(reg_grad), self.problem.b)
+        val = (dual_val - shift) - reg_val
+        grad = cod._axpy_core(-1.0, self.problem.A._apply_core(reg_grad), self.problem.b.payload)
         return val, grad
 
-    def grad(
+    def _grad_core(
         self, y: Any, eps_val: float, normalized: bool = False, *args: Any, **kwargs: Any
     ) -> Any:
         r"""Return :math:`\nabla_y D_\varepsilon(y)` alone."""
-        return self.value_and_grad(y, eps_val, normalized, *args, **kwargs)[1]
+        return self._value_and_grad_core(y, eps_val, normalized, *args, **kwargs)[1]
 
     def primal_from_dual(self, y: Any, eps_val: float, normalized: bool = True) -> Any:
         r"""Recover the primal element from a dual iterate.
@@ -135,10 +135,6 @@ class RegularizedSDPDualFunctional(Functional):
         """
         return BoundDualFunctional(self, eps_val, normalized=normalized)
 
-    def __call__(self, y: Any, *args: Any, **kwargs: Any) -> Any:
-        r"""Evaluate ``value`` while forwarding ``eps_val`` and other extras."""
-        return self.value(y, *args, **kwargs)
-
     def _convert(self, new_ctx: Context) -> "RegularizedSDPDualFunctional":
         """Return this functional represented in ``new_ctx``."""
         return RegularizedSDPDualFunctional(
@@ -154,12 +150,8 @@ class RegularizedSDPDualFunctional(Functional):
         """Rebuild the functional from JAX PyTree data."""
         problem, regularizer = children
         (ctx, ) = aux
-        obj = cls.__new__(cls)
-        obj.dom = problem.cod
-        obj._ctx = ctx
-        obj.problem = problem
-        obj.regularizer = regularizer
-        return obj
+        # Rebuild the scalar codomain too. A negated loss reads it during JAX unflatten.
+        return cls(problem, regularizer, ctx=ctx)
 
 
 class BoundDualFunctional(Functional):
@@ -184,17 +176,19 @@ class BoundDualFunctional(Functional):
         self.eps_val = eps_val
         self.normalized = normalized
 
-    def value(self, y: Any, *args: Any, **kwargs: Any) -> Any:
-        return self.base.value(y, self.eps_val, self.normalized)
+    def _value_core(self, y: Any, *args: Any, **kwargs: Any) -> Any:
+        return self.base._value_core(y, self.eps_val, self.normalized)
 
-    def grad(self, y: Any, *args: Any, **kwargs: Any) -> Any:
-        return self.base.grad(y, self.eps_val, self.normalized)
+    def _grad_core(self, y: Any, *args: Any, **kwargs: Any) -> Any:
+        return self.base._grad_core(y, self.eps_val, self.normalized)
 
-    def value_and_grad(self, y: Any, *args: Any, **kwargs: Any) -> Tuple[Any, Any]:
-        return self.base.value_and_grad(y, self.eps_val, self.normalized)
+    def _value_and_grad_core(self, y: Any, *args: Any, **kwargs: Any) -> Tuple[Any, Any]:
+        return self.base._value_and_grad_core(y, self.eps_val, self.normalized)
 
-    def primal_from_dual(self, y: Any, normalized: bool = True) -> Any:
-        """Recover the primal element from a dual iterate at the bound ε."""
+    def primal_from_dual(self, y: Any, normalized: bool | None = None) -> Any:
+        """Recover the bound problem's primal unless the caller selects the other form."""
+        if normalized is None:
+            normalized = self.normalized
         return self.base.primal_from_dual(y, self.eps_val, normalized)
 
     def _convert(self, new_ctx: Context) -> "BoundDualFunctional":
@@ -210,10 +204,4 @@ class BoundDualFunctional(Functional):
     def tree_unflatten(cls, aux: Any, children: Any) -> Self:
         base, eps_val = children
         (normalized,) = aux
-        obj = cls.__new__(cls)
-        obj.dom = base.dom
-        obj._ctx = base.ctx
-        obj.base = base
-        obj.eps_val = eps_val
-        obj.normalized = normalized
-        return obj
+        return cls(base, eps_val, normalized=normalized)
