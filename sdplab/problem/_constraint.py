@@ -44,6 +44,7 @@ from typing import Any
 
 from spacecore import (
     Context,
+    NumpyOps,
     LinOp,
     DenseLinOp,
     SparseLinOp,
@@ -227,6 +228,20 @@ class DenseConstraintOp(ConstraintOp, DenseLinOp):
         return cls(op.A, op.dom, op.cod, op.ctx)
 
 
+def _scipy_sparse(ops: Any, matrix: SparseArray) -> SparseArray:
+    """Move a sparse matrix to the CVXPY host without forming a dense array."""
+    if ops.family == "jax":
+        return ops._to_scipy_sparse(NumpyOps(), matrix)
+    if ops.family == "torch":
+        from scipy.sparse import coo_matrix
+
+        coo = matrix.detach().cpu().to_sparse_coo().coalesce()
+        return coo_matrix((coo.values().numpy(), tuple(coo.indices().numpy())), shape=coo.shape)
+    if ops.family == "cupy":
+        return matrix.get()
+    return matrix
+
+
 class SparseConstraintOp(ConstraintOp, SparseLinOp):
     r"""Constraint operator backed by a sparse coordinate matrix.
 
@@ -244,10 +259,13 @@ class SparseConstraintOp(ConstraintOp, SparseLinOp):
 
     def to_cvxpy(self) -> list[SparseArray]:
         shape = self.dom.shape
-        A = self.A.tocsr() if hasattr(self.A, "tocsr") else self.A
+        A = _scipy_sparse(self.ops, self.A).tocsr()
         return [A[i:i + 1, :].reshape(shape).T for i in range(self.cod.size)]
 
     def _convert(self, new_ctx) -> "SparseConstraintOp":
+        if new_ctx.ops.family == "numpy":
+            matrix = new_ctx.assparse(_scipy_sparse(self.ops, self.A))
+            return type(self)(matrix, self.dom, self.cod, new_ctx)
         return type(self).from_linop(SparseLinOp._convert(self, new_ctx))
 
     @classmethod

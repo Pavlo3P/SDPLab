@@ -48,3 +48,36 @@ def test_pauli_expansion_torch_mixed_dtype():
     for dtype in ("float32", "float64", "complex64", "complex128"):
         ctx = Context(TorchOps(), dtype=dtype)
         np.testing.assert_allclose(PauliSum.from_matrix(M, ctx=ctx).materialize(), M)
+
+
+@pytest.mark.parametrize("backend", ["jax", "torch"])
+@pytest.mark.parametrize("dtype", ["float64", "complex128"])
+def test_sparse_cvxpy_round_trip(backend, dtype):
+    pytest.importorskip(backend)
+    import scipy.sparse as sp
+    from spacecore import DenseVectorSpace, HermitianSpace, SparseLinOp
+    from sdplab import SDPProblem
+
+    ctx = Context(backend, dtype=dtype)
+    dom, cod = HermitianSpace(2, ctx), DenseVectorSpace((2,), ctx)
+    rows = np.eye(4)[[0, 3]]
+    # For complex X the minimizing off-diagonal entry is -i sqrt(2).
+    complex_cost = dtype == "complex128"
+    cost = np.array([[1., 1j], [-1j, 2.]]) if complex_cost else np.diag([1., 2.])
+    optimum = 5. - 2 * np.sqrt(2.) if complex_cost else 5.
+    op = SparseLinOp(ctx.assparse(ctx.asarray(rows)), dom, cod)
+    p = SDPProblem(ctx.assparse(ctx.asarray(cost)), op, ctx.asarray([1., 2.]))
+
+    # Explicit exports are SciPy sparse matrices. The solve restores both owners.
+    assert sp.issparse(p.C.to_cvxpy())
+    np.testing.assert_array_equal(p.C.to_cvxpy().toarray(), cost)
+    exported = p.A.to_cvxpy()
+    assert all(sp.issparse(a) for a in exported)
+    np.testing.assert_array_equal([a.toarray() for a in exported], rows.reshape(2, 2, 2))
+    host = SDPProblem(p.C, op, p.b, Context("numpy", dtype=dtype))
+    assert sp.issparse(host.A.A) and sp.issparse(host.C.matrix)
+    x, y = run_cvxpy_solver(p, solver="CLARABEL")
+    assert x.space == dom and y.space == cod
+    assert float(cod.norm(p.feasibility_gap(x))) < 1e-7
+    assert float(p.primal_objective(x)) == pytest.approx(optimum)
+    assert float(p.dual_objective(y)) == pytest.approx(optimum)

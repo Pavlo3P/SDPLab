@@ -149,7 +149,7 @@ def _dispatch_constraint(A: LinOp, ctx: Context) -> ConstraintOp:
     if isinstance(A, DenseLinOp):
         return DenseConstraintOp.from_linop(A.convert(ctx))
     if isinstance(A, SparseLinOp):
-        return SparseConstraintOp.from_linop(A.convert(ctx))
+        return SparseConstraintOp.from_linop(A).convert(ctx)
     if isinstance(A, LinOp):
         return WrappedConstraintOp.from_linop(A.convert(ctx))
     raise TypeError(

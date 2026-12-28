@@ -54,6 +54,8 @@ from spacecore import (
     resolve_context_priority,
 )
 
+from ._constraint import _scipy_sparse
+
 
 MSpace = TypeVar("MSpace", bound=EuclideanJordanAlgebraSpace)
 
@@ -396,8 +398,8 @@ class SparseHermitianCost(HermitianCost):
         return self.space._wrap(self.to_dense())
 
     def to_cvxpy(self) -> SparseArray:
-        """Return the sparse Hermitian cost matrix for ``Re Tr[C X]``."""
-        return self._matrix
+        """Return a SciPy sparse matrix for ``Re Tr[C X]``."""
+        return _scipy_sparse(self.ops, self._matrix)
 
     def inner(self, X: Any) -> Any:
         x = self.space._unwrap(X)
@@ -416,7 +418,7 @@ class SparseHermitianCost(HermitianCost):
 
     def _convert(self, new_ctx: Context) -> SparseHermitianCost:
         return type(self)(
-            new_ctx.assparse(self._matrix),
+            new_ctx.assparse(self.to_cvxpy() if new_ctx.ops.family == "numpy" else self._matrix),
             self.space.convert(new_ctx),
             new_ctx,
         )
