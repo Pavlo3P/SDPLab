@@ -13,27 +13,30 @@ def test_maxcut_blocks_and_materialization():
     xs = np.arange(72.0).reshape(2, 6, 6)
     xs = xs + xs.transpose(0, 2, 1)
     ys = np.stack([np.diag(x) for x in xs])
-    np.testing.assert_array_equal(op.vapply(xs), ys)
-    np.testing.assert_array_equal(op.rvapply(ys), np.stack([np.diag(y) for y in ys]))
+    np.testing.assert_array_equal(op.vapply(op.dom.stacked(len(xs)).element(xs)).value, ys)
+    adjoints = op.rvapply(op.cod.stacked(len(ys)).element(ys))
+    np.testing.assert_array_equal(adjoints.value, np.stack([np.diag(y) for y in ys]))
     np.testing.assert_array_equal(op.to_matrix(), op.to_dense().reshape(6, 36))
 
 
 def test_qot_blocks_keep_batch_and_site_axes_separate():
     p, state = generate_random_qot(2, 2, (0.6, 0.4), seed=3)
     op = p.A
-    xs = np.stack([state, p.C.element, -state])
-    ys = np.stack([op.apply(x) for x in xs])
+    xs = np.stack([state.value, p.C.element.value, -state.value])
+    ys = np.stack([op.apply(p.dom.element(x)).value for x in xs])
     assert ys.shape == op.cod.stacked(3).shape == (3, 2, 2, 2)
-    np.testing.assert_allclose(op.vapply(xs), ys)
-    np.testing.assert_allclose(op.rvapply(ys), np.stack([op.rapply(y) for y in ys]))
-    np.testing.assert_allclose((op.H @ op).apply(state), op.rapply(p.b))
-    assert op.vapply(xs[:0]).shape == ys[:0].shape
-    assert op.rvapply(ys[:0]).shape == xs[:0].shape
+    np.testing.assert_allclose(op.vapply(op.dom.stacked(len(xs)).element(xs)).value, ys)
+    adjoints = op.rvapply(op.cod.stacked(len(ys)).element(ys))
+    expected = np.stack([op.rapply(p.cod.element(y)).value for y in ys])
+    np.testing.assert_allclose(adjoints.value, expected)
+    np.testing.assert_allclose((op.H @ op).apply(state).value, op.rapply(p.b).value)
+    assert op.vapply(p.dom.stacked(0).element(xs[:0])).value.shape == ys[:0].shape
+    assert op.rvapply(p.cod.stacked(0).element(ys[:0])).value.shape == xs[:0].shape
 
 
 def test_cost_preserves_leading_axes():
     p, _ = generate_random_qot(2, 2, (1.0,), seed=0)
-    matrix = p.C.element
+    matrix = p.C.element.value
     xs = np.arange(24).reshape(2, 3, 4).astype(matrix.dtype)
     for cost in (p.C, SparseHermitianCost(csr_matrix(matrix), p.dom)):
         np.testing.assert_allclose(cost.matvec_batch(xs), xs @ matrix.T)

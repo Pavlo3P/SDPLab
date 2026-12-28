@@ -14,9 +14,9 @@
 
 r"""Constraint operators with an explicit cvxpy encoding.
 
-The generic solver in :mod:`sdplab.solvers._cvxpy` never touches the operator
-tensor directly; it asks the constraint operator for a *list of per-constraint
-matrices*. The contract is:
+The reference solver in :mod:`sdplab.solvers._cvxpy` compiles the forward
+action on a real basis. For direct use with Hermitian matrix variables,
+constraint operators also expose a per-constraint encoding.
 
     :meth:`ConstraintOp.to_cvxpy` returns ``[A_0, ..., A_{m-1}]`` such that the
     ``i``-th scalar equality of the SDP is
@@ -32,13 +32,9 @@ This ``trace`` convention is what cvxpy consumes natively (it accepts a sparse
 ``A_i`` in ``cp.trace(A_i @ X)``), and it is the convention the QOT partial-trace
 operator already builds its Hermitian generators in.
 
-Reverse conversion of the *dual* is :meth:`ConstraintOp.dual_from_cvxpy`, which
-reassembles a per-constraint value vector back into a :attr:`cod` element. Sign
-conventions (cvxpy returns ``-`` the standard-form equality dual) are handled by
-the solver, which passes ``-lambda`` to :meth:`dual_from_cvxpy`; the method only
-inverts the row layout, not the sign. The primal ``X`` needs no reverse hook
-here -- it is read back from the cone variable by the solver, driven by the
-domain cone type, independent of the constraint operator.
+For equality constraints written with the left side minus the right side,
+pass the negated CVXPY multipliers to :meth:`ConstraintOp.dual_from_cvxpy`.
+It reassembles the dual element in the codomain geometry.
 """
 
 from __future__ import annotations
@@ -95,11 +91,14 @@ class ConstraintOp(LinOp[EuclideanJordanAlgebraSpace, InnerProductSpace]):
     def dual_from_cvxpy(self, y: DenseArray) -> Any:
         r"""Reassemble a per-constraint value vector into a :attr:`cod` element.
 
-        Inverse of the row layout produced by :meth:`rhs_to_cvxpy`. The default
-        unflattens ``y`` back into ``cod``; structured codomains override. The
-        caller (solver) is responsible for the dual sign.
+        The solver supplies signed multipliers in the coordinates used by
+        :meth:`rhs_to_cvxpy`. The inverse Riesz map turns that covector into
+        a dual variable for the declared inner product.
         """
-        return self.cod.unflatten(self.cod.ctx.asarray(y))
+        coords = self.cod.ctx.asarray(y)
+        if self.cod.is_euclidean:
+            return self.cod.unflatten(coords)
+        return self.cod.riesz_inverse(self.cod._unflatten_core(coords))
 
     @classmethod
     def from_linop(cls, op: LinOp) -> ConstraintOp:
@@ -110,8 +109,9 @@ class MatrixFreeConstraintOp(ConstraintOp):
     r"""Constraint operator defined only by ``apply``/``rapply`` (no stored matrix).
 
     The default :meth:`to_cvxpy` materializes each constraint matrix as
-    :math:`A_i = \mathcal{A}^\dagger e_i`, the adjoint applied to the ``i``-th
-    codomain basis vector. For a Hermitian domain this is exactly the matrix for
+    :math:`A_i = \mathcal{A}^\dagger R_{\rm cod}^{-1} e_i`, the adjoint applied
+    to the representative of the ``i``-th coordinate functional. For a Hermitian
+    domain this is exactly the matrix for
     which :math:`\operatorname{Tr}[A_i X] = (\mathcal{A}X)_i`. Subclasses with a
     cheaper or reduced encoding (e.g. :class:`~sdplab.special.qot.QOTConstraintOp`)
     override :meth:`to_cvxpy`, :meth:`rhs_to_cvxpy`, and :meth:`dual_from_cvxpy`.
@@ -121,10 +121,12 @@ class MatrixFreeConstraintOp(ConstraintOp):
     """
 
     def to_cvxpy(self) -> list[DenseArray]:
-        r"""Materialize ``[A_i = adjoint(e_i)]`` over the codomain coordinate basis."""
+        """Materialize one constraint per codomain coordinate."""
         m = self.cod.size
         eye = self.ops.eye(m, dtype=self.dtype)
-        return [self.rapply(self.cod.unflatten(eye[i])) for i in range(m)]
+        # A row reads one coordinate, so lift the unit covector before taking the adjoint.
+        lift = self.cod.unflatten if self.cod.is_euclidean else self.dual_from_cvxpy
+        return [self.rapply(lift(eye[i])).value for i in range(m)]
 
 
 class WrappedConstraintOp(MatrixFreeConstraintOp):
@@ -155,18 +157,18 @@ class WrappedConstraintOp(MatrixFreeConstraintOp):
         self.op = op.convert(self.ctx)
 
     def _apply_core(self, x: Any) -> Any:
-        """Apply the wrapped operator (its own membership checks still run)."""
-        return self.op.apply(x)
+        """Delegate raw payloads after the outer operator checks membership."""
+        return self.op._apply_core(x)
 
     def _rapply_core(self, y: Any) -> Any:
         """Apply the adjoint of the wrapped operator."""
-        return self.op.rapply(y)
+        return self.op._rapply_core(y)
 
     def _vapply_core(self, xs: Any) -> Any:
-        return self.op.vapply(xs)
+        return self.op._vapply_core(xs)
 
     def _rvapply_core(self, ys: Any) -> Any:
-        return self.op.rvapply(ys)
+        return self.op._rvapply_core(ys)
 
     def to_dense(self) -> DenseArray:
         """Delegate dense materialization, keeping any efficient override."""
@@ -236,15 +238,14 @@ class SparseConstraintOp(ConstraintOp, SparseLinOp):
     conjugate ``\overline{T_i}`` -- the correct Hermitian matrix -- and is a
     no-op only for a real symmetric SDP; it keeps large constraints sparse.
 
-    :meth:`to_cvxpy` uses ``scipy.sparse`` row-slice/reshape/transpose
-    semantics -- the only sparse backend in use -- and feeds the cvxpy backend,
-    which operates on numpy/scipy data.
+    :meth:`to_cvxpy` reads SciPy storage through CSR so COO and DIA inputs
+    support row slicing without densifying the constraints.
     """
 
     def to_cvxpy(self) -> list[SparseArray]:
         shape = self.dom.shape
-        A = self.A
-        return [A[i, :].reshape(shape).T for i in range(self.cod.size)]
+        A = self.A.tocsr() if hasattr(self.A, "tocsr") else self.A
+        return [A[i:i + 1, :].reshape(shape).T for i in range(self.cod.size)]
 
     def _convert(self, new_ctx) -> "SparseConstraintOp":
         return type(self).from_linop(SparseLinOp._convert(self, new_ctx))

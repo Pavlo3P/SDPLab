@@ -1,6 +1,6 @@
-"""Tests for RegularizedSDPDualFunctional / BoundDualFunctional (spacecore 0.4.2 API).
+"""Tests for RegularizedSDPDualFunctional / BoundDualFunctional.
 
-All variables are plain space elements; eps is a per-call argument. The
+All variables are SpaceCore elements; eps is a per-call argument. The
 functional lives on ``problem.cod`` and evaluates
 ``D_eps(y) = <b, y> - eps Tr psi((A^dag y - C) / eps)``.
 """
@@ -40,10 +40,10 @@ def maxcut():
 
 
 @pytest.fixture(scope="module")
-def y6():
+def y6(maxcut):
     """Fixed dual iterate in the Max-Cut codomain."""
     rng = np.random.default_rng(42)
-    return 0.1 * rng.normal(size=6)
+    return maxcut.cod.element(0.1 * rng.normal(size=6))
 
 
 def central_fd_grad(value_fn, y, step=FD_STEP):
@@ -69,10 +69,10 @@ def test_value_equals_dual_objective_minus_legendre(maxcut, y6, reg_cls, eps, ps
 
     val = functional.value(y6, eps)
 
-    slack = np.asarray(functional.slack(y6))
-    assert np.allclose(slack, np.diag(y6) - np.asarray(maxcut.C.to_dense()))
+    slack = functional.slack(y6).value
+    assert np.allclose(slack, np.diag(y6.value) - np.asarray(maxcut.C.to_dense()))
     s = np.linalg.eigvalsh(slack)
-    expected = float(np.dot(np.asarray(maxcut.b), y6)) - eps * float(np.sum(psi(s / eps)))
+    expected = float(np.dot(maxcut.b.value, y6.value)) - eps * float(np.sum(psi(s / eps)))
 
     assert np.ndim(val) == 0
     assert np.allclose(float(val), expected, rtol=1e-12, atol=1e-12)
@@ -83,10 +83,10 @@ def test_grad_matches_central_finite_differences(maxcut, y6, reg_cls, eps, psi):
     """The Riesz gradient on the R^6 codomain matches coordinatewise central FD."""
     functional = RegularizedSDPDualFunctional(maxcut, reg_cls(maxcut.dom))
 
-    grad = np.asarray(functional.grad(y6, eps))
+    grad = functional.grad(y6, eps).value
     assert grad.shape == maxcut.cod.shape
 
-    fd = central_fd_grad(lambda y: float(functional.value(y, eps)), y6)
+    fd = central_fd_grad(lambda y: float(functional.value(maxcut.cod.element(y), eps)), y6.value)
     np.testing.assert_allclose(grad, fd, rtol=FD_RTOL, atol=1e-8)
 
 
@@ -97,10 +97,11 @@ def test_value_and_grad_consistent_with_value_and_grad_methods(
     functional = RegularizedSDPDualFunctional(maxcut, reg_cls(maxcut.dom))
 
     val, grad = functional.value_and_grad(y6, eps)
+    assert grad.space == maxcut.cod
 
     assert np.allclose(float(val), float(functional.value(y6, eps)))
     np.testing.assert_allclose(
-        np.asarray(grad), np.asarray(functional.grad(y6, eps)), rtol=0, atol=0
+        grad.value, functional.grad(y6, eps).value, rtol=0, atol=0
     )
 
 
@@ -117,13 +118,13 @@ def test_negated_bound_functional_flips_value_and_grad(maxcut, y6):
 
     assert np.allclose(float(minus.value(y6)), -float(functional.value(y6, eps)))
     np.testing.assert_allclose(
-        np.asarray(minus.grad(y6)), -np.asarray(functional.grad(y6, eps))
+        minus.grad(y6).value, -functional.grad(y6, eps).value
     )
 
     val_m, grad_m = minus.value_and_grad(y6)
     val_p, grad_p = functional.value_and_grad(y6, eps)
     assert np.allclose(float(val_m), -float(val_p))
-    np.testing.assert_allclose(np.asarray(grad_m), -np.asarray(grad_p))
+    np.testing.assert_allclose(grad_m.value, -grad_p.value)
 
 
 # ---------------------------------------------------------------------------
@@ -142,13 +143,13 @@ def test_bind_matches_parent_two_argument_calls(maxcut, y6, reg_cls, eps, psi):
 
     assert np.allclose(float(bound.value(y6)), float(functional.value(y6, eps)))
     np.testing.assert_allclose(
-        np.asarray(bound.grad(y6)), np.asarray(functional.grad(y6, eps)), rtol=0, atol=0
+        bound.grad(y6).value, functional.grad(y6, eps).value, rtol=0, atol=0
     )
 
     b_val, b_grad = bound.value_and_grad(y6)
     p_val, p_grad = functional.value_and_grad(y6, eps)
     assert np.allclose(float(b_val), float(p_val))
-    np.testing.assert_allclose(np.asarray(b_grad), np.asarray(p_grad), rtol=0, atol=0)
+    np.testing.assert_allclose(b_grad.value, p_grad.value, rtol=0, atol=0)
 
 
 def test_bound_functional_has_no_sign_flag(maxcut):
@@ -165,8 +166,8 @@ def test_bound_primal_from_dual_matches_parent(maxcut, y6):
     bound = functional.bind(eps)
 
     np.testing.assert_allclose(
-        np.asarray(bound.primal_from_dual(y6, normalized=False)),
-        np.asarray(functional.primal_from_dual(y6, eps, normalized=False)),
+        bound.primal_from_dual(y6, normalized=False).value,
+        functional.primal_from_dual(y6, eps, normalized=False).value,
     )
 
 
@@ -180,14 +181,14 @@ def test_primal_from_dual_spectral_formula_quadratic(maxcut, y6):
     eps = 1e-2
     functional = RegularizedSDPDualFunctional(maxcut, QuadraticReg(maxcut.dom))
 
-    X = np.asarray(functional.primal_from_dual(y6, eps, normalized=False))
-
-    # A plain dom element: Hermitian matrix of the domain shape.
+    primal = functional.primal_from_dual(y6, eps, normalized=False)
+    assert primal.space == maxcut.dom
+    X = primal.value
     assert X.shape == maxcut.dom.shape
     np.testing.assert_allclose(X, X.T.conj())
     maxcut.dom.check_member(X)
 
-    slack = np.asarray(functional.slack(y6))
+    slack = functional.slack(y6).value
     s, V = np.linalg.eigh(slack)
     lam = np.maximum(s / eps, 0.0)  # psi'(s/eps) for QuadraticReg
 
@@ -195,5 +196,9 @@ def test_primal_from_dual_spectral_formula_quadratic(maxcut, y6):
     np.testing.assert_allclose(X, (V * lam) @ V.T.conj(), rtol=1e-10, atol=1e-12)
 
 
-# ---------------------------------------------------------------------------
-# TreeSpace (mixed cone) domain
+def test_regularizer_must_share_the_primal_domain(maxcut):
+    from spacecore import HermitianSpace
+
+    incompatible = EntropyReg(HermitianSpace(3, maxcut.ctx))
+    with pytest.raises(ValueError, match="primal domain"):
+        RegularizedSDPDualFunctional(maxcut, incompatible)

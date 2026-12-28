@@ -19,7 +19,7 @@ and the dual variable :math:`y` live.
    from spacecore import Context, DenseLinOp, DenseVectorSpace, HermitianSpace, NumpyOps
 
    n, m = 4, 3
-   ctx = Context(NumpyOps())                 # optional; see the spacecore docs
+   ctx = Context(NumpyOps(), dtype=np.float64)
 
    dom = HermitianSpace(n, ctx=ctx)          # X and C: n x n Hermitian
    cod = DenseVectorSpace((m,), ctx=ctx)     # A X and b: length-m real vectors
@@ -46,7 +46,7 @@ A stored tensor becomes a :class:`~sdplab.problem.DenseConstraintOp` or
    A_mats = A_mats + np.swapaxes(A_mats, -1, -2)      # each A_i symmetric
 
    C = np.diag([1.0, 2.0, 3.0, 4.0])
-   b = np.array([1.0, 0.0, 0.5])
+   b = np.trace(A_mats, axis1=-2, axis2=-1) / n
 
    A = DenseLinOp(A_mats, dom, cod, ctx=ctx)
    problem = SDPProblem(C, A, b, ctx=ctx)
@@ -56,17 +56,17 @@ side, and ``problem.dom`` / ``problem.cod`` the two spaces. The cost is a
 :class:`~sdplab.problem.Cost` -- an operator in general, not merely a stored
 matrix, so a dense or sparse Hermitian cost can also act on vectors.
 
-Everything is a plain space element
------------------------------------
+Primal and dual elements
+------------------------
 
-There are no primal or dual wrapper objects. A primal is whatever array or tree
-``dom`` holds, a dual is whatever ``cod`` holds, and the problem exposes the
-operations that pair them:
+The primal belongs to ``dom`` and the dual to ``cod``. Use ``space.element(data)``
+to wrap an array or tree and ``element.value`` to read its data. Problem methods
+take elements so that the declared spaces determine the inner products.
 
 .. code-block:: python
 
-   X = np.eye(n) / n
-   y = np.zeros(m)
+   X = dom.element(ctx.asarray(np.eye(n) / n))
+   y = cod.zeros()
 
    problem.primal_objective(X)      # <C, X>
    problem.dual_objective(y)        # <b, y>
@@ -86,12 +86,13 @@ Solving
 
    X, y = run_cvxpy_solver(problem, solver="CLARABEL")
 
-The backend asks the constraint operator for its per-constraint matrices
-(``to_cvxpy``) and assembles :math:`\operatorname{Re}\langle A_i, X\rangle = b_i`.
+The backend applies the constraint operator to a basis of the primal space
+to assemble the equalities in real coordinates. It converts the multipliers
+back to a dual element using the codomain inner product.
 For the smoothed-dual route instead, see :doc:`regularization`.
 
 A complex codomain -- stacked Hermitian blocks, say -- is fine for the problem
 itself, but :func:`spacecore_optimize.minimize_scipy` needs a real domain, so the scipy
-route refuses one. :func:`spacecore.realify` (spacecore 0.4.3 and later) bridges
+route refuses one. :func:`spacecore_optimize.realify` bridges
 that: it returns a functional unchanged when the domain is already real, and
 otherwise presents it over stacked real coordinates.

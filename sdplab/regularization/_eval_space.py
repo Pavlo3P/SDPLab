@@ -15,7 +15,6 @@
 from spacecore import (
     TreeSpace,
     StackedSpace,
-    CoordinateSpace,
     EuclideanJordanAlgebraSpace,
     ElementwiseJordanSpace,
     EuclideanElementwiseJordanSpace,
@@ -56,7 +55,7 @@ def create_eigval_space(
             create_eigval_space(leaf) for leaf in obj_space.leaf_spaces
         )
         # No ctx=: context resolves from the uniformly-real eigval leaves.
-        return TreeSpace(obj_space.treedef, leaf_spaces)
+        return TreeSpace.from_template(obj_space.treedef, leaf_spaces, check_level=obj_space.check_level)
 
     if isinstance(obj_space, HermitianSpace):
         # Eigenvalues of an (n, n) Hermitian matrix form a real length-n vector.

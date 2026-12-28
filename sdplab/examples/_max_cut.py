@@ -22,7 +22,6 @@ from spacecore import (
     HermitianSpace,
     LinOp,
     NumpyOps,
-    use_check_level,
 )
 
 from sdplab.problem import SDPProblem
@@ -125,7 +124,6 @@ def generate_erdos_renyi_graph_laplacian(
     return L
 
 
-@use_check_level("none")
 def generate_max_cut(
     n: int,
     p: float = 0.3,
@@ -133,8 +131,8 @@ def generate_max_cut(
     weighted: bool = True,
     weight_low: float = 0.0,
     weight_high: float = 1.0,
-    atol: float = 0.0,
-    rtol: float = 0.0,
+    atol: float | None = None,
+    rtol: float | None = None,
     enforce_herm: bool = True,
     unit_trace: bool = False,
     ctx: Context | str | None = None

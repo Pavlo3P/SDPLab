@@ -1,10 +1,4 @@
-"""Tests for the per-constraint CVXPY backend.
-
-The backend asks the problem's ``ConstraintOp`` for a list of per-constraint
-matrices ``[A_0, ..., A_{m-1}]`` and its ``Cost`` for the cost matrix ``C``, and
-assembles the SDP as ``Re Tr[A_i X] == b_i`` with objective ``Re Tr[C X]`` over a
-Hermitian/symmetric cone variable ``X >> 0``.
-"""
+"""Check CVXPY solves and per-constraint export independently."""
 
 from __future__ import annotations
 
@@ -32,7 +26,7 @@ def _assert_optimal(sdp, X, y, tol=1e-6):
     p = float(sdp.primal_objective(X))
     d = float(sdp.dual_objective(y))
     assert abs(p - d) < 1e-5 * max(1.0, abs(p))
-    slack = np.asarray(sdp.dual_slack(y))
+    slack = np.asarray(sdp.dual_slack(y).value)
     if slack.ndim == 2:
         assert np.linalg.eigvalsh(slack).max() < tol
     else:  # stacked blocks
@@ -65,12 +59,12 @@ def test_complex_qot_structured_codomain():
 
     X, y = run_cvxpy_solver(qot, solver="CLARABEL")
 
-    assert np.asarray(X).shape == (4, 4)
-    assert np.asarray(y).shape == (2, 2, 2)
+    assert X.value.shape == (4, 4)
+    assert y.value.shape == (2, 2, 2)
     _assert_optimal(qot, X, y, tol=1e-5)
 
     # Primal and dual respect the Hermitian structure.
-    Xb, yb = np.asarray(X), np.asarray(y)
+    Xb, yb = X.value, y.value
     assert np.allclose(Xb, Xb.conj().T)
     assert np.allclose(yb, np.conj(np.swapaxes(yb, -1, -2)))
 
@@ -81,9 +75,9 @@ def test_qot_generic_backend_matches_dedicated_dual_solver():
     X, y = run_cvxpy_solver(qot, solver="CLARABEL")
     prim_ref, dual_ref = solve_qot_dual(qot, solver="CLARABEL")
 
-    np.testing.assert_allclose(prim_ref, prim_ref.conj().T, atol=1e-8)
-    assert np.linalg.eigvalsh(prim_ref).min() >= -1e-6
-    np.testing.assert_allclose(qot.A.apply(prim_ref), qot.b, atol=1e-5)
+    np.testing.assert_allclose(prim_ref.value, prim_ref.value.conj().T, atol=1e-8)
+    assert np.linalg.eigvalsh(prim_ref.value).min() >= -1e-6
+    np.testing.assert_allclose(qot.A.apply(prim_ref).value, qot.b.value, atol=1e-5)
 
     # Two *different* formulations of the same SDP, each solved to CLARABEL's
     # default tolerance -- the per-constraint encoding and the bespoke dual --
@@ -97,7 +91,7 @@ def test_qot_generic_backend_matches_dedicated_dual_solver():
         rtol=1e-3,
         atol=1e-3,
     )
-    assert np.allclose(np.asarray(y), np.asarray(dual_ref), atol=1e-3)
+    assert np.allclose(y.value, dual_ref.value, atol=1e-3)
 
 
 def test_sparse_constraint_op_matches_dense():
@@ -133,13 +127,27 @@ def test_to_cvxpy_trace_convention_matches_apply():
     qot, state = generate_random_qot(2, 2, (0.7, 0.3), seed=1)
     op = qot.A
     A_list = op.to_cvxpy()
-    b = np.asarray(op.rhs_to_cvxpy(np.asarray(qot.b)))
+    b = np.asarray(op.rhs_to_cvxpy(qot.b))
 
-    Gamma = np.asarray(state)
+    Gamma = state.value
     for A_i, b_i in zip(A_list, b):
         val = np.trace(np.asarray(A_i.todense()) @ Gamma)
         assert np.isclose(val.real, b_i, atol=1e-9)
         assert abs(val.imag) < 1e-9
+
+
+@pytest.mark.parametrize("storage", [sps.coo_matrix, sps.dia_matrix, sps.csr_array])
+def test_sparse_constraint_rows_preserve_trace_convention(storage):
+    """Export sparse rows, including a complex Hermitian off-diagonal."""
+    from spacecore import DenseVectorSpace, HermitianSpace
+
+    ctx = Context(NumpyOps(), dtype="complex128")
+    dom, cod = HermitianSpace(2, ctx), DenseVectorSpace((2,), ctx)
+    tensor = np.array([[[1, 0], [0, 0]], [[0, 1j], [-1j, 0]]])
+    op = SparseConstraintOp(storage(tensor.reshape(2, 4)), dom, cod)
+    rows = op.to_cvxpy()
+    assert all(sps.issparse(row) for row in rows)
+    np.testing.assert_array_equal([row.toarray() for row in rows], tensor.transpose(0, 2, 1))
 
 
 def test_dense_constraint_op_trace_convention():
@@ -151,7 +159,7 @@ def test_dense_constraint_op_trace_convention():
     rng = np.random.default_rng(0)
     Xm = rng.standard_normal((5, 5))
     Xm = (Xm + Xm.T) / 2
-    applied = np.asarray(op.apply(sdp.ctx.asarray(Xm)))
+    applied = op.apply(op.dom.element(sdp.ctx.asarray(Xm))).value
     for i, A_i in enumerate(A_list):
         assert np.isclose(np.trace(np.asarray(A_i) @ Xm), applied[i], atol=1e-10)
 
@@ -197,7 +205,7 @@ def test_complex_hermitian_generic_constraints_trace_convention():
     sdp = SDPProblem(np.eye(n, dtype=complex), op, ctx.asarray(b), ctx=ctx)
 
     X, y = run_cvxpy_solver(sdp, solver="CLARABEL")
-    Xb = np.asarray(X)
+    Xb = X.value
     feas = max(abs(np.real(np.trace(A_true[i] @ Xb)) - b[i]) for i in range(m))
     assert feas < 1e-7
     _assert_optimal(sdp, X, y)
@@ -207,10 +215,10 @@ def test_rhs_and_dual_round_trip_plain():
     """For a plain scalar codomain, rhs/dual conversions are flatten/unflatten."""
     sdp = generate_max_cut(4, seed=0)
     op = sdp.A
-    b = np.asarray(sdp.b, dtype=float)
+    b = np.asarray(sdp.b.value, dtype=float)
     r = np.asarray(op.rhs_to_cvxpy(sdp.b))
     assert np.allclose(r, b)
-    back = np.asarray(op.dual_from_cvxpy(r))
+    back = np.asarray(op.dual_from_cvxpy(r).value)
     assert np.allclose(back, b)
 
 
@@ -250,7 +258,7 @@ def test_matrix_free_default_to_cvxpy_trace_convention():
     rng = np.random.default_rng(1)
     Xm = rng.standard_normal((n, n))
     Xm = (Xm + Xm.T) / 2
-    applied = np.asarray(op.apply(ctx.asarray(Xm)))
+    applied = op.apply(op.dom.element(ctx.asarray(Xm))).value
     for i, A_i in enumerate(A_list):
         assert np.isclose(np.trace(np.asarray(A_i) @ Xm), applied[i], atol=1e-12)
 
@@ -288,14 +296,14 @@ def test_wrapped_constraint_op_delegates_and_matches_dense():
     assert sdp.A.op is not None
     rng = np.random.default_rng(5)
     Xm = rng.standard_normal((6, 6))
-    Xm = ctx.asarray((Xm + Xm.T) / 2)
-    assert np.allclose(np.asarray(sdp.A.apply(Xm)), np.asarray(op.apply(Xm)))
-    assert np.allclose(np.asarray(sdp.A.rapply(sdp.b)), np.asarray(op.rapply(sdp.b)))
+    Xm = dom.element(ctx.asarray((Xm + Xm.T) / 2))
+    assert np.allclose(sdp.A.apply(Xm).value, op.apply(Xm).value)
+    assert np.allclose(sdp.A.rapply(sdp.b).value, op.rapply(sdp.b).value)
 
     # The lazily materialized A_i obey the trace convention.
-    applied = np.asarray(op.apply(Xm))
+    applied = op.apply(Xm).value
     for i, A_i in enumerate(sdp.A.to_cvxpy()):
-        assert np.isclose(np.trace(np.asarray(A_i) @ np.asarray(Xm)), applied[i], atol=1e-12)
+        assert np.isclose(np.trace(np.asarray(A_i) @ Xm.value), applied[i], atol=1e-12)
 
     # Same solution as the equivalent stored-tensor problem.
     X, y = run_cvxpy_solver(sdp, solver="CLARABEL")
@@ -347,7 +355,7 @@ def _qot_from_ground_state(d, N, seed):
     rho = np.outer(psi, psi.conj())
 
     op = QOTConstraintOp(d=d, N=N, ctx=ctx)
-    marginals = op.apply(ctx.asarray(rho))
+    marginals = op.apply(op.dom.element(ctx.asarray(rho)))
     sdp = SDPProblem(ctx.asarray(C), op, marginals, ctx=ctx)
     return sdp, lam_min
 
@@ -359,10 +367,9 @@ def test_qot_ground_state_marginals_attain_lambda_min(d, N, seed):
     sdp, lam_min = _qot_from_ground_state(d, N, seed)
 
     X, y = run_cvxpy_solver(sdp, solver="SCS")
-    X = np.asarray(X)
 
-    assert float(np.real(np.trace(X))) == pytest.approx(1.0, abs=1e-4)
-    np.testing.assert_allclose(np.asarray(sdp.A.apply(X)), np.asarray(sdp.b), atol=1e-4)
+    assert float(np.real(np.trace(X.value))) == pytest.approx(1.0, abs=1e-4)
+    np.testing.assert_allclose(sdp.A.apply(X).value, sdp.b.value, atol=1e-4)
     assert float(np.real(sdp.primal_objective(X))) == pytest.approx(lam_min, abs=1e-4)
 
 
@@ -373,7 +380,20 @@ def test_qot_dedicated_dual_attains_lambda_min(d, N, seed):
     sdp, lam_min = _qot_from_ground_state(d, N, seed)
 
     X, U = solve_qot_dual(sdp, solver="SCS")
-    X = np.asarray(X)
 
-    assert float(np.real(np.trace(X))) == pytest.approx(1.0, abs=1e-4)
+    assert float(np.real(np.trace(X.value))) == pytest.approx(1.0, abs=1e-4)
     assert float(np.real(sdp.primal_objective(X))) == pytest.approx(lam_min, abs=1e-4)
+
+
+def test_weighted_constraint_export_uses_coordinate_rows(np_ctx):
+    """CVXPY consumes the unweighted rows and returns coordinate multipliers."""
+    from spacecore import DenseCoordinateSpace, HermitianSpace, MatrixFreeLinOp, WeightedInnerProduct
+
+    dom = HermitianSpace(2, np_ctx)
+    cod = DenseCoordinateSpace((2,), np_ctx, geometry=WeightedInnerProduct(np.array([2., 3.])))
+    op = MatrixFreeLinOp(np.diag, None, dom, cod, euclidean_rapply=np.diag)
+    p = SDPProblem(np.eye(2), op, np.array([1., 2.]))
+    np.testing.assert_allclose(p.A.to_cvxpy(), [np.diag(row) for row in np.eye(2)])
+    y = p.A.dual_from_cvxpy(np.array([4., 9.]))
+    np.testing.assert_allclose(y.value, [2., 3.])
+    np.testing.assert_allclose(p.dual_objective(y), 22.)

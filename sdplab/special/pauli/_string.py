@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from spacecore import Context, DenseArray
 
-from ._operators import PauliString, PauliSum
+from ._operators import PauliString
 
 
 def generate_single_pauli_string(s: str, ctx: Context | str | None = None) -> DenseArray:

@@ -15,8 +15,8 @@ def test_qot_probabilities_are_a_vector():
         with pytest.raises(ValueError):
             generate_random_qot(2, 2, invalid)
     p, state = generate_random_qot(2, 2, w)
-    np.testing.assert_allclose(np.linalg.eigvalsh(state), np.sort(w), atol=1e-12)
-    np.testing.assert_allclose(p.A.apply(state), p.b)
+    np.testing.assert_allclose(np.linalg.eigvalsh(state.value), np.sort(w), atol=1e-12)
+    np.testing.assert_allclose(p.A.apply(state).value, p.b.value)
 
 
 def test_tomography_respects_both_hermitian_tolerances():

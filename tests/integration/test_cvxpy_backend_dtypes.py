@@ -32,11 +32,12 @@ def test_solver_result_context(backend, dtype):
         p = generate_max_cut(4, seed=3, ctx=ctx)
     for solve in solvers:
         x, y = solve(p, solver="SCS", eps=1e-7)
-        assert isinstance(x, type(p.b)) and isinstance(y, type(p.b))
-        assert x.dtype == y.dtype == ctx.dtype
+        assert x.space == p.dom and y.space == p.cod
+        assert isinstance(x.value, type(p.b.value)) and isinstance(y.value, type(p.b.value))
+        assert x.value.dtype == y.value.dtype == ctx.dtype
         assert float(p.cod.norm(p.feasibility_gap(x))) < 1e-4
         assert abs(float(p.primal_objective(x) - p.dual_objective(y))) < 1e-4
-        assert np.linalg.eigvalsh(np.asarray(x)).min() >= -1e-4
+        assert np.linalg.eigvalsh(np.asarray(x.value)).min() >= -1e-4
 
 
 def test_pauli_expansion_torch_mixed_dtype():

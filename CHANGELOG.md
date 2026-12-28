@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+* SDPLab requires SpaceCore 0.6.1 and spacecore-optimize 0.0.3 or later.
+  Pass `Element` objects to problem methods and read solver outputs through
+  `.value`. Problem construction still accepts array data.
+* QOT and tomography use SpaceCore's dtype-dependent Hermitian tolerances.
+  Pass zero for both tolerances to require exact symmetry.
+* Matrix-free CVXPY export and dual recovery account for the codomain metric.
+
 ## [0.0.3] - 2026-10-18
 
 ### Fixed

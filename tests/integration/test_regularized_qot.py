@@ -75,12 +75,13 @@ def _instance(psi_prime, eps=EPS, d=D_LOCAL, N=N_SITES, seed=0):
     U = 0.3 * (U + np.conj(np.swapaxes(U, -1, -2))) / 2
 
     op = QOTConstraintOp(d=d, N=N, ctx=ctx)
-    S = np.asarray(op.rapply(ctx.asarray(U))) - H     # dual slack at U
+    U = op.cod.element(ctx.asarray(U))
+    S = op.rapply(U).value - H     # dual slack at U
     X_star = psi_prime(S / eps)
 
-    b = op.apply(ctx.asarray(X_star))                 # marginals of X_star
+    b = op.apply(op.dom.element(ctx.asarray(X_star)))                 # marginals of X_star
     sdp = SDPProblem(ctx.asarray(H), op, b, ctx=ctx)
-    return sdp, X_star, ctx.asarray(U)
+    return sdp, X_star, U
 
 
 def _gibbs(S):
@@ -113,7 +114,7 @@ def _simplex_projection(S):
 def _assert_stationary(sdp, reg_cls, U, normalized):
     """The constructed ``U`` must be a stationary point of the dual."""
     F = RegularizedSDPDualFunctional(sdp, reg_cls(sdp.dom))
-    g = np.asarray(F.grad(U, EPS, normalized))
+    g = F.grad(U, EPS, normalized).value
     assert np.linalg.norm(g) < 1e-10
 
 
@@ -130,7 +131,7 @@ def test_entropy_recovers_the_gibbs_operator(jax_complex_ctx):
     )
 
     assert result.converged is True
-    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=False))
+    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=False).value)
     np.testing.assert_allclose(X, X_star, atol=1e-8)
 
 
@@ -147,7 +148,7 @@ def test_quadratic_recovers_the_clipped_slack(jax_complex_ctx):
     )
 
     assert result.converged is True
-    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=False))
+    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=False).value)
     np.testing.assert_allclose(X, X_star, atol=1e-8)
 
 
@@ -176,7 +177,7 @@ def test_entropy_normalized_recovers_the_gibbs_state(jax_complex_ctx):
     )
 
     assert result.converged is True
-    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=True))
+    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=True).value)
     assert float(np.real(np.trace(X))) == pytest.approx(1.0, abs=1e-8)
     np.testing.assert_allclose(X, X_star, atol=1e-7)
 
@@ -205,6 +206,6 @@ def test_quadratic_normalized_recovers_the_simplex_projection(jax_complex_ctx):
     )
 
     assert result.converged is True
-    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=True))
+    X = np.asarray(F.primal_from_dual(result.dual, EPS, normalized=True).value)
     assert float(np.real(np.trace(X))) == pytest.approx(1.0, abs=1e-8)
     np.testing.assert_allclose(X, X_star, atol=1e-7)

@@ -15,14 +15,14 @@
 r"""Base class for spectral regularizers for SDPs."""
 from __future__ import annotations
 
-from typing import Any, Callable, Tuple
+from typing import Any, Tuple
 from abc import abstractmethod
 from dataclasses import dataclass
 
 from spacecore.backend import PyTreeNode
 from spacecore import (
     DenseArray,
-    ArrayLike,
+    Element,
     Context,
     ContextBound,
     EuclideanJordanAlgebraSpace,
@@ -34,7 +34,6 @@ from spacecore import (
 from ._eval_space import create_eigval_space
 
 _UNSET = object()
-SpaceElement = Any
 
 #: Eigenvalues in ``[-NEG_EIG_TOL, 0)`` are treated as round-off from the
 #: spectral decomposition and evaluated at ``0``; anything below is genuinely
@@ -47,7 +46,11 @@ NEG_EIG_TOL = 1e-12
 
 @dataclass(init=False, eq=False)
 class Regularizer(ContextBound, PyTreeNode):
-    r"""Base class for scalar spectral regularizers."""
+    r"""Spectral penalties on elements of a Euclidean Jordan space.
+
+    Inputs and returned gradients belong to ``space``. The scalar penalty
+    functions act directly on arrays of eigenvalues.
+    """
 
     def __init__(
         self,
@@ -82,66 +85,57 @@ class Regularizer(ContextBound, PyTreeNode):
     def log_phi_star_prime(self, x: DenseArray) -> DenseArray:
         r"""Log-form :math:`\log\psi'` for stable normalization."""
 
-    # ---- structure-safe spectral plumbing -----------------------------------
-    def _eigvals(self, X: SpaceElement) -> SpaceElement:
-        """Eigenvalues of ``X`` as a member of ``self.eigval_space`` (no frame).
-
-        On trees this uses the structured spectrum (a treedef-shaped pytree of
-        per-leaf eigenvalue arrays) instead of the default flat concatenation,
-        which fails when leaves have different spectrum rank (e.g. a stacked
-        leaf). The structured spectrum is directly a raw member of
-        ``eigval_space``, whose treedef matches ``space``.
-        """
+    # Eigenvalues and frames are raw spectral data, even on a tree of spaces.
+    def _eigvals(self, X: Any) -> Any:
+        """Keep the original tree shape so every leaf retains its spectral shape."""
         space = self.space
         if isinstance(space, TreeSpace):
-            return space.spectrum(X, structured=True)
-        return space.spectrum(X)
+            return space._spectrum_core(X, structured=True)
+        return space._spectrum_core(X)
 
-    def _decompose(self, X: SpaceElement) -> Tuple[SpaceElement, Any]:
+    def _decompose(self, X: Any) -> Tuple[Any, Any]:
         """Return ``(eigvals, recon)`` — eigenvalues as an ``eigval_space`` member
         plus the opaque frame data that ``_reconstruct`` needs."""
         space = self.space
-        decomposition = space.spectral_decompose(X)
+        decomposition = space._spectral_decompose_core(X)
         if isinstance(space, TreeSpace):
             # TreeSpace returns a TreeSpectralDecomposition, not an (evals, frame) pair.
-            eigvals = self.eigval_space.unflatten_tree(decomposition.eigvals)
-            return eigvals, decomposition
-        eigvals, frame = decomposition
-        return eigvals, frame
+            return decomposition.to_tree(), decomposition
+        return decomposition
 
-    def _reconstruct(self, eigvals: SpaceElement, recon: Any) -> SpaceElement:
-        """Rebuild a ``self.space`` element from transformed eigenvalues."""
+    def _reconstruct(self, eigvals: Any, recon: Any) -> Any:
+        """Rebuild a payload from transformed eigenvalues."""
         space = self.space
         if isinstance(space, TreeSpace):
             recon = TreeSpectralDecomposition(
                 eigvals=self.eigval_space.flatten_tree(eigvals),
                 frames=recon.frames,
             )
-            return space.from_spectrum(recon)
-        return space.from_spectrum(eigvals, recon)
+            return space._from_spectrum_core(recon)
+        return space._from_spectrum_core(eigvals, recon)
 
-    def _trace(self, eigvals: SpaceElement) -> DenseArray:
+    def _trace(self, eigvals: Any) -> DenseArray:
         """Additive sum of every eigenvalue across the (structured) eigval space."""
-        return self.ops.sum(self.eigval_space.flatten(eigvals))
+        return self.ops.sum(self.eigval_space._flatten_core(eigvals))
 
     # ---- public API ---------------------------------------------------------
-    def __call__(self, X: SpaceElement, val: float) -> DenseArray:
+    def __call__(self, X: Element, val: float) -> DenseArray:
         r"""Evaluate :math:`\varepsilon \operatorname{Tr}[\varphi(X)]`."""
-        eigvals = self._eigvals(X)
-        eigvals = self.eigval_space.spectral_apply(eigvals, self.phi)
+        eigvals = self._eigvals(self.space._unwrap(X))
+        eigvals = self.eigval_space._spectral_apply_core(eigvals, self.phi)
         return self._trace(eigvals) * val
 
-    def _scaled_spectrum(self, eigvals: SpaceElement, val: float, normalized: bool):
+    def _scaled_spectrum(self, eigvals: Any, val: float, normalized: bool):
         # A fixed trace makes a common shift additive in the value and invisible to the gradient.
         # Center before scaling so that the normalization survives small strengths in float32.
         space = self.eigval_space
         if not normalized:
-            return space.scale(1.0 / val, eigvals), 0.0
-        shift = self.ops.max(space.flatten(eigvals))
-        return space.spectral_apply(eigvals, lambda ev: (ev - shift) / val), shift
+            return space._scale_core(1.0 / val, eigvals), 0.0
+        shift = self.ops.max(space._flatten_core(eigvals))
+        return space._spectral_apply_core(eigvals, lambda ev: (ev - shift) / val), shift
 
     def legendre(
-        self, X: SpaceElement, val: float, normalized: bool = False
+        self, X: Element, val: float, normalized: bool = False
     ) -> DenseArray:
         r"""Evaluate the smoothed dual term of the regularizer.
 
@@ -153,16 +147,16 @@ class Regularizer(ContextBound, PyTreeNode):
         unit-trace recovery. The two are different functions, not two scalings
         of one: see :meth:`_normalized_legendre`.
         """
-        shift, value, _ = self._legendre_parts(X, val, normalized, gradient=False)
+        shift, value, _ = self._legendre_parts(self.space._unwrap(X), val, normalized, gradient=False)
         return shift + value
 
-    def _log_partition(self, scaled: SpaceElement) -> DenseArray:
+    def _log_partition(self, scaled: Any) -> DenseArray:
         r"""Return :math:`\log \operatorname{Tr}\exp(\log\psi'(\text{scaled}))`,
         a global log-sum-exp over the whole (structured) spectrum."""
-        log_g = self.eigval_space.spectral_apply(scaled, self.log_phi_star_prime)
-        return self.ops.logsumexp(self.eigval_space.flatten(log_g), axis=-1)
+        log_g = self.eigval_space._spectral_apply_core(scaled, self.log_phi_star_prime)
+        return self.ops.logsumexp(self.eigval_space._flatten_core(log_g), axis=-1)
 
-    def _normalized_legendre(self, scaled: SpaceElement, val: float) -> DenseArray:
+    def _normalized_legendre(self, scaled: Any, val: float) -> DenseArray:
         r"""Return the fixed-trace conjugate, in the units of the free one.
 
         This is the value whose gradient is :meth:`_grad_robust_normalization`,
@@ -190,8 +184,8 @@ class Regularizer(ContextBound, PyTreeNode):
         )
 
     def legendre_and_grad(
-        self, X: SpaceElement, val: float, normalized: bool = False
-    ) -> Tuple[DenseArray, SpaceElement]:
+        self, X: Element, val: float, normalized: bool = False
+    ) -> Tuple[DenseArray, Element]:
         r"""Return ``(legendre(X, val, normalized), gradient)``.
 
         A genuine value/gradient pair in both modes: the free conjugate with
@@ -199,8 +193,8 @@ class Regularizer(ContextBound, PyTreeNode):
         unit-trace recovery. Optimizers that line-search on the value therefore
         descend the function they are evaluating either way.
         """
-        shift, value, grad = self._legendre_parts(X, val, normalized, gradient=True)
-        return shift + value, grad
+        shift, value, grad = self._legendre_parts(self.space._unwrap(X), val, normalized, gradient=True)
+        return shift + value, self.space._wrap(grad)
 
     def _legendre_parts(self, X, val, normalized, *, gradient):
         """Keep the trace shift separate so the dual can cancel it without losing the value."""
@@ -212,36 +206,36 @@ class Regularizer(ContextBound, PyTreeNode):
         if normalized:
             value = self._normalized_legendre(scaled, val)
         else:
-            value = self._trace(self.eigval_space.spectral_apply(scaled, self.phi_star)) * val
+            value = self._trace(self.eigval_space._spectral_apply_core(scaled, self.phi_star)) * val
         grad = self._recover(scaled, recon, normalized) if gradient else None
         return shift, value, grad
 
     def phi_star_prime_matrix(
-        self, X: ArrayLike, val: float, normalized: bool = True
-    ) -> ArrayLike:
+        self, X: Element, val: float, normalized: bool = True
+    ) -> Element:
         r"""Return the primal matrix :math:`(\varphi^*)'(X / \varepsilon)`."""
-        eigvals, recon = self._decompose(X)
+        eigvals, recon = self._decompose(self.space._unwrap(X))
         # A custom rescaling with no fixed-trace conjugate need not be shift invariant.
         fixed_trace = normalized and type(self)._normalized_legendre is not Regularizer._normalized_legendre
         scaled, _ = self._scaled_spectrum(eigvals, val, fixed_trace)
-        return self._recover(scaled, recon, normalized)
+        return self.space._wrap(self._recover(scaled, recon, normalized))
 
     def _recover(self, scaled, recon, normalized):
         if normalized:
             grad_eigvals = self._grad_robust_normalization(scaled)
         else:
-            grad_eigvals = self.eigval_space.spectral_apply(scaled, self.phi_star_prime)
+            grad_eigvals = self.eigval_space._spectral_apply_core(scaled, self.phi_star_prime)
         return self._reconstruct(grad_eigvals, recon)
 
-    def _grad_robust_normalization(self, scaled: SpaceElement) -> SpaceElement:
+    def _grad_robust_normalization(self, scaled: Any) -> Any:
         r"""Return the unit-trace normalization of the gradient eigenvalues
         :math:`g_i = \psi'(s_i/\varepsilon)`, i.e. :math:`g_i / \sum_j g_j`,
         computed as :math:`\operatorname{softmax}(\log\psi'(s_i/\varepsilon))`
         directly from the scaled slack eigenvalues ``scaled`` (:math:`= s/\varepsilon`)."""
         ops = self.ops
-        log_g = self.eigval_space.spectral_apply(scaled, self.log_phi_star_prime)
-        lse = ops.logsumexp(self.eigval_space.flatten(log_g), axis=-1)
-        return self.eigval_space.spectral_apply(
+        log_g = self.eigval_space._spectral_apply_core(scaled, self.log_phi_star_prime)
+        lse = ops.logsumexp(self.eigval_space._flatten_core(log_g), axis=-1)
+        return self.eigval_space._spectral_apply_core(
             log_g, lambda ev: ops.exp(ev - lse)
         )
 

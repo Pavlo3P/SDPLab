@@ -134,13 +134,12 @@ directly.
    problem = generate_max_cut(8, seed=0, unit_trace=True)
    dual = RegularizedSDPDualFunctional(problem, EntropyReg(problem.dom))
 
-   result = run_regularized_solver(dual.bind(0.1), verbose=0)
-   X = dual.primal_from_dual(result.dual, 0.1)
+   bound = dual.bind(0.1, normalized=True)
+   result = run_regularized_solver(bound, verbose=0)
+   X = bound.primal_from_dual(result.dual)
 
-   problem.primal_objective(X)     # -5.0859, against -5.0990 from CVXPY
+   problem.primal_objective(X)
 
-:math:`\varepsilon` is supplied per call rather than stored, so a continuation
-schedule can lower it without rebuilding the functional. The instance is built
-with ``unit_trace=True`` because ``primal_from_dual`` normalizes to
-:math:`\operatorname{Tr}[X] = 1`: on a problem whose feasible set has a different
-trace the recovered :math:`X` would not be feasible for it.
+``dual.bind(eps)`` uses the free-trace conjugate by default. This MaxCut
+instance has unit trace, so the example selects ``normalized=True``.
+``bound.primal_from_dual`` uses the same setting as the objective.

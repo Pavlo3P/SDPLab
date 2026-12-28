@@ -239,14 +239,15 @@ def run_cvxpy_solver(
     M = np.empty((m, n))
     c = np.empty(n)
     for j0 in range(0, n, _CHUNK):
-        E = _from_coords(dom, np.eye(min(_CHUNK, n - j0), n, j0))
+        count = min(_CHUNK, n - j0)
+        E = _from_coords(dom, np.eye(count, n, j0))
         with warnings.catch_warnings():  # a looped vapply is still exact here
             warnings.filterwarnings("ignore", ".*vapply falls back", RuntimeWarning)
-            AE = A.vapply(E)
-        M[:, j0:j0 + _CHUNK] = _coords(cod, AE).T
-        for j in range(min(_CHUNK, n - j0)):
-            c[j0 + j] = float(sdp_np.C.inner(_item(dom, E, j)))
-    beta = _coords(cod, _item(cod, sdp_np.b, None))[0]
+            AE = A.vapply(dom.stacked(count).element(E))
+        M[:, j0:j0 + _CHUNK] = _coords(cod, AE.value).T
+        for j in range(count):
+            c[j0 + j] = float(sdp_np.C.inner(dom._wrap(_item(dom, E, j))))
+    beta = _coords(cod, _item(cod, sdp_np.b.value, None))[0]
 
     # 2) one cvxpy variable per domain block copy, in its cone
     parts, cones = [], []
@@ -259,9 +260,9 @@ def run_cvxpy_solver(
                 X = cp.Variable((k, k), hermitian=block.complex, symmetric=not block.complex)
                 cones.append(X >> 0)
                 re, im = _herm_maps(k, block.complex)
-                vec = lambda e: cp.vec(e, order="C")
-                parts += [re @ vec(cp.real(X) if block.complex else X)]
-                parts += [im @ vec(cp.imag(X))] if block.complex else []
+                parts.append(re @ cp.vec(cp.real(X) if block.complex else X, order="C"))
+                if block.complex:
+                    parts.append(im @ cp.vec(cp.imag(X), order="C"))
             else:
                 X = cp.Variable(int(np.prod(block.shape)), nonneg=block.cone == "nonneg")
                 parts.append(X)
@@ -277,7 +278,7 @@ def run_cvxpy_solver(
     # 3) primal from coordinates; dual as the Riesz representer of the multiplier
     lam = -np.asarray(equality.dual_value, dtype=float)
     if not cod.is_euclidean:
-        F = [_item(cod, _from_coords(cod, row[None])) for row in np.eye(m)]
+        F = [cod.element(_item(cod, _from_coords(cod, row[None]))) for row in np.eye(m)]
         G = np.array([[float(np.real(cod.inner(f, g))) for g in F] for f in F])
         lam = np.linalg.solve(G, lam)
     X_np = _item(dom, _from_coords(dom, np.asarray(t.value)[None]))

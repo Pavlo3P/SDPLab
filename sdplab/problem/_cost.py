@@ -48,7 +48,8 @@ from spacecore import (
     LinOp,
     SparseArray,
     SparseLinOp,
-    TreeElement,
+    Element,
+    Factors,
     TreeSpace,
     resolve_context_priority,
 )
@@ -59,8 +60,11 @@ MSpace = TypeVar("MSpace", bound=EuclideanJordanAlgebraSpace)
 
 def _as_arrays(space: InnerProductSpace, value: Any, ctx: Context) -> Any:
     """Convert only terminal leaves, preserving nested spaces and array-like data."""
-    if isinstance(value, TreeElement):
-        value = value.value
+    if isinstance(value, Element):
+        # Keep the stored representation and check ownership after changing context.
+        if value.space.ctx != ctx:
+            value = value.space.convert_element(value, ctx)
+        return space._unwrap(value)
     if not isinstance(space, TreeSpace):
         return ctx.asarray(value)
     leaves = space.flatten_tree(value)
@@ -118,8 +122,10 @@ class Cost(ContextBound, PyTreeNode, Generic[MSpace]):
         """
 
     def to_dense(self) -> Any:
-        """Return a dense representation; the default is :attr:`element`."""
-        return self.element
+        """Return a dense representation; the default reads the element data."""
+        if isinstance(self.space, HermitianSpace):
+            return self.space.densify(self.element).value
+        return self.element.value
 
     def to_sparse(self) -> SparseArray:
         """Return a sparse representation; the default sparsifies :meth:`to_dense`."""
@@ -139,18 +145,16 @@ class ElementCost(Cost[EuclideanJordanAlgebraSpace]):
         super().__init__(space, resolved_ctx)
 
         value = _as_arrays(self.space, value, self.ctx)
-        self.space.check_member(value)
-        self._value = value
+        self._value = self.space.element(value)
 
     @property
     def element(self) -> Any:
         return self._value
 
     def to_cvxpy(self) -> Any:
-        raise NotImplementedError(
-            "ElementCost has no cvxpy matrix form; the cvxpy backend supports "
-            "only Hermitian matrix costs."
-        )
+        if isinstance(self.space, HermitianSpace):
+            return self.to_dense()
+        raise NotImplementedError("Only a Hermitian cost has a single CVXPY matrix.")
 
     def inner(self, X: Any) -> Any:
         return self.ops.real(self.space.inner(self._value, X))
@@ -160,8 +164,6 @@ class ElementCost(Cost[EuclideanJordanAlgebraSpace]):
 
     def tree_flatten(self):
         """The stored element is the pytree child; space and ctx are static."""
-        if isinstance(self.space, TreeSpace):
-            return tuple(self.space.flatten_tree(self._value)), (self.space, self.ctx)
         return (self._value,), (self.space, self.ctx)
 
     @classmethod
@@ -171,10 +173,7 @@ class ElementCost(Cost[EuclideanJordanAlgebraSpace]):
         obj = cls.__new__(cls)
         ContextBound.__init__(obj, ctx)
         obj.space = space
-        if isinstance(space, TreeSpace):
-            obj._value = space.unflatten_tree(tuple(children))
-        else:
-            (obj._value,) = children
+        (obj._value,) = children
         return obj
 
 
@@ -249,7 +248,7 @@ class HermitianCost(Cost[HermitianSpace]):
 
     def matvec(self, x: Any) -> Any:
         """Apply the cost to one vector."""
-        return self.operator.apply(x)
+        return self.operator.apply(self.vector_space.element(x)).value
 
     def matvec_batch(self, xs: Any) -> Any:
         """Apply the cost independently over leading batch axes."""
@@ -257,7 +256,9 @@ class HermitianCost(Cost[HermitianSpace]):
         if xs.ndim < 2 or xs.shape[-1] != n:
             raise ValueError(f"Expected a batch of length-{n} vectors, got {xs.shape}.")
         # SpaceCore takes one leading copy axis. Restore the caller's batch shape.
-        return self.operator.vapply(xs.reshape((-1, n))).reshape(xs.shape)
+        rows = xs.reshape((-1, n))
+        block = self.vector_space.stacked(rows.shape[0]).element(rows)
+        return self.operator.vapply(block).value.reshape(xs.shape)
 
     @classmethod
     def from_dense(
@@ -288,9 +289,8 @@ class DenseHermitianCost(HermitianCost):
         ctx: Context | str | None = None,
     ) -> None:
         resolved_ctx = resolve_context_priority(ctx, matrix_space)
-        matrix = resolved_ctx.asarray(matrix)
-
         super().__init__(matrix_space, resolved_ctx)
+        matrix = _as_arrays(self.space, matrix, resolved_ctx)
 
         expected_shape = (self.space.n, self.space.n)
         if tuple(matrix.shape) != expected_shape:
@@ -313,15 +313,15 @@ class DenseHermitianCost(HermitianCost):
         return self._matrix
 
     @property
-    def element(self) -> DenseArray:
-        return self._matrix
+    def element(self) -> Element:
+        return self.space._wrap(self._matrix)
 
     def to_cvxpy(self) -> DenseArray:
         """Return the dense Hermitian cost matrix for ``Re Tr[C X]``."""
         return self._matrix
 
     def inner(self, X: Any) -> Any:
-        return self.ops.real(self.space.inner(self._matrix, X))
+        return self.ops.real(self.space.inner(self.element, X))
 
     def to_dense(self) -> DenseArray:
         return self._matrix
@@ -392,15 +392,20 @@ class SparseHermitianCost(HermitianCost):
         return self._matrix
 
     @property
-    def element(self) -> DenseArray:
-        return self.to_dense()
+    def element(self) -> Element:
+        return self.space._wrap(self.to_dense())
 
     def to_cvxpy(self) -> SparseArray:
         """Return the sparse Hermitian cost matrix for ``Re Tr[C X]``."""
         return self._matrix
 
     def inner(self, X: Any) -> Any:
-        product = self.ops.sparse_matmul(self._matrix, X)
+        x = self.space._unwrap(X)
+        if isinstance(x, Factors):
+            # Pair with the columns of U without forming either dense matrix.
+            product = self.ops.sparse_matmul(self._matrix, x.U)
+            return self.ops.real(self.ops.sum(self.ops.conj(x.U * x.d) * product))
+        product = self.ops.sparse_matmul(self._matrix, x)
         return self.ops.real(self.ops.sum(self.ops.diagonal(product)))
 
     def to_dense(self) -> DenseArray:

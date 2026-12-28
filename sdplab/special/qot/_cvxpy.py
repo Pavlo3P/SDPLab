@@ -79,7 +79,7 @@ def solve_qot_dual(
     problem = qot.convert(np_ctx)
 
     C = cp.Constant(np.asarray(problem.C.to_dense()))
-    marginals = np.asarray(problem.b)
+    marginals = np.asarray(problem.b.value)
 
     d = problem.A.d
     N = problem.A.N
@@ -125,4 +125,4 @@ def solve_qot_dual(
     primal = qot.ctx.asarray(X)
     dual = qot.ctx.asarray(np.stack([np.asarray(Uk.value) for Uk in U], axis=0))
 
-    return primal, dual
+    return qot.dom.element(primal), qot.cod.element(dual)

@@ -2,8 +2,8 @@
 
 A library for building semidefinite and conic programs and solving them
 through their **smoothed dual**. Problem data, spectral regularizers, and the
-dual functional live here; every first-order optimization loop is delegated to
-[spacecore](https://pypi.org/project/spacecore/).
+dual functional use SpaceCore spaces and operators. The first-order solvers use
+[spacecore-optimize](https://pypi.org/project/spacecore-optimize/).
 
 ## Install
 
@@ -36,17 +36,20 @@ $$
 | $\mathcal{A}$ | `problem.A` | linear constraint operator, a spacecore `LinOp` |
 | $\mathcal{A}^\dagger y - C$ | `problem.dual_slack(y)` | dual slack |
 
-$X$ is a plain element of a spacecore Euclidean Jordan algebra space — a
-Hermitian matrix (classic SDP), a nonnegative vector (LP), or a tree of such
-blocks — and $X \succeq 0$ means a nonnegative Jordan spectrum. Solvers accept
-and return raw arrays and trees; there are no wrapper objects.
+`SDPProblem` accepts arrays or elements for the cost and right-hand side.
+Solvers return SpaceCore `Element` objects. The primal belongs to `problem.dom`
+and the dual to `problem.cod`. Use `X.value` or `y.value` to read the array or tree.
 
 ```python
 import numpy as np
 from spacecore import Context, DenseLinOp, DenseVectorSpace, HermitianSpace, NumpyOps
 from sdplab import SDPProblem
 
-ctx = Context(NumpyOps())                   # optional; see the spacecore docs
+ctx = Context(NumpyOps(), dtype=np.float64)
+n, m = 2, 1
+C = np.diag([1., 2.])
+A_mats = np.eye(n)[None]                   # trace constraint
+b = np.ones(m)
 dom = HermitianSpace(n, ctx=ctx)            # X and C live here
 cod = DenseVectorSpace((m,), ctx=ctx)       # A X, b, and the dual y live here
 
@@ -83,10 +86,9 @@ with $\psi$ the Legendre transform of $\varphi$. Gradient methods apply, and the
 primal is read back off the eigenvalues $s_i$ of the dual slack:
 $\lambda_i(X) = \psi'(s_i/\varepsilon)$.
 
-This route **assumes a unit-trace primal** — `primal_from_dual` normalizes to
-$\mathrm{Tr}\,X = 1$ — so pose the problem accordingly, hence `unit_trace=True`
-below. On a problem whose feasible set has a different trace the recovered $X$
-is not feasible for it.
+`dual.bind(eps)` uses the free-trace conjugate. For a primal constrained to
+unit trace, `dual.bind(eps, normalized=True)` uses the unit-trace conjugate.
+Recover the primal from the same bound functional to keep that choice.
 
 ```python
 from sdplab import EntropyReg, RegularizedSDPDualFunctional, run_regularized_solver
@@ -95,10 +97,11 @@ from sdplab.examples import generate_max_cut
 problem = generate_max_cut(8, seed=0, unit_trace=True)
 dual = RegularizedSDPDualFunctional(problem, EntropyReg(problem.dom))
 
-result = run_regularized_solver(dual.bind(0.1), verbose=0)
-X = dual.primal_from_dual(result.dual, 0.1)
+bound = dual.bind(0.1, normalized=True)
+result = run_regularized_solver(bound, verbose=0)
+X = bound.primal_from_dual(result.dual)
 
-problem.primal_objective(X)     # -5.0859, against -5.0990 from CVXPY
+problem.primal_objective(X)
 ```
 
 $\varepsilon$ is a per-call argument, so a continuation schedule can lower it
@@ -124,7 +127,7 @@ $\mathcal{A}$:
 - `generate_max_cut` — real, diagonal extraction. `unit_trace=True` rescales the
   variable so $\mathrm{Tr}\,X = 1$.
 - `generate_random_qot` — quantum optimal transport: complex, with a stacked
-  Hermitian-block codomain, so the dual is a tuple of matrices.
+  Hermitian-block codomain. The dual element holds an array of shape `(N, d, d)`.
 - `generate_qubit_tomography` — zero cost, so pure feasibility.
 
 ## Backends
@@ -132,4 +135,4 @@ $\mathcal{A}$:
 Everything is written against spacecore's backend contract, so NumPy, JAX, and
 torch contexts all work. `run_regularized_solver` picks
 `spacecore_optimize.minimize_optax` on a JAX backend and `spacecore_optimize.minimize_scipy`
-otherwise. 
+otherwise.

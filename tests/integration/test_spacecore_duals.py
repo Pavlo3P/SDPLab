@@ -25,7 +25,7 @@ def test_jit_negated_dual_accepts_new_strengths():
         value, grad = evaluate(loss, y)
         expected, direction = dual.value_and_grad(y, eps, True)
         np.testing.assert_allclose(value, -expected, atol=1e-12)
-        np.testing.assert_allclose(grad, -direction, atol=1e-12)
+        np.testing.assert_allclose(grad.value, -direction.value, atol=1e-12)
 
 
 @pytest.mark.parametrize("backend,dtype", [
@@ -39,11 +39,11 @@ def test_uniform_qot_is_stationary_after_a_common_potential_shift(backend, dtype
     ops = getattr(sc, {"numpy": "NumpyOps", "jax": "JaxOps", "torch": "TorchOps"}[backend])
     ctx = sc.Context(ops(), dtype=dtype)
     A = QOTConstraintOp(d=2, N=2, ctx=ctx)
-    state = ctx.asarray(np.eye(4) / 4)
+    state = A.dom.element(ctx.asarray(np.eye(4) / 4))
     p = SDPProblem(A.domain.zeros(), A, A.apply(state), ctx=ctx)
     eps = 1e-6
     bound = RegularizedSDPDualFunctional(p, reg(p.dom)).bind(eps, normalized=True)
-    y = ctx.asarray(np.stack([10 * np.eye(2)] * 2))
+    y = p.cod.element(ctx.asarray(np.stack([10 * np.eye(2)] * 2)))
     # Both marginals are I/2. The primal cost is just the penalty at I/4.
     expected = eps * (-np.log(4) - 1 if reg is EntropyReg else 1 / 8)
 
@@ -56,8 +56,8 @@ def test_uniform_qot_is_stationary_after_a_common_potential_shift(backend, dtype
 
         evaluate = torch.compile(evaluate, fullgraph=True, backend="eager")
     value, grad, recovered = evaluate(y)
-    np.testing.assert_allclose(recovered, state, atol=2e-7)
-    np.testing.assert_allclose(grad, 0, atol=2e-7)
+    np.testing.assert_allclose(recovered.value, state.value, atol=2e-7)
+    np.testing.assert_allclose(grad.value, 0, atol=2e-7)
     np.testing.assert_allclose(value, expected, rtol=2e-6)
     np.testing.assert_allclose(bound.value(y), expected, rtol=2e-6)
     if backend == "jax":
@@ -78,7 +78,7 @@ def test_recovery_uses_bound_normalization_unless_overridden(backend):
     ctx = sc.Context(ops(), dtype="complex64")
     A = QOTConstraintOp(d=2, N=2, ctx=ctx)
     eye = ctx.asarray(np.eye(4))
-    p = SDPProblem(A.domain.zeros(), A, A.apply(eye), ctx=ctx)
+    p = SDPProblem(A.domain.zeros(), A, A.apply(A.dom.element(eye)), ctx=ctx)
     dual = RegularizedSDPDualFunctional(p, EntropyReg(p.dom))
     free = dual.bind(1.0)
     fixed = dual.bind(1.0, normalized=True)
@@ -92,4 +92,4 @@ def test_recovery_uses_bound_normalization_unless_overridden(backend):
     if backend == "torch":
         recover = module.compile(recover, fullgraph=True, backend="eager")
     for x, target in zip(recover(p.cod.zeros()), (eye, eye / 4, eye / 4, eye)):
-        np.testing.assert_allclose(x, target, atol=1e-6)
+        np.testing.assert_allclose(x.value, target, atol=1e-6)

@@ -82,7 +82,7 @@ from spacecore import (
     ContextBound, resolve_context_priority,
     DenseLinOp, SparseLinOp,
     EuclideanJordanAlgebraSpace, HermitianSpace, JordanAlgebraSpace,
-    InnerProductSpace, TreeElement, TreeSpace,
+    InnerProductSpace, Element, Factors, checked_method,
 )
 from spacecore.backend import PyTreeNode
 from spacecore.linop import LinOp
@@ -97,23 +97,11 @@ from ._cost import Cost, ElementCost, HermitianCost, _as_arrays
 
 
 def as_member(space: InnerProductSpace, x: Any, ctx: Context) -> Any:
-    """Return ``x`` as a raw member of ``space`` represented in ``ctx``.
-
-    Accepts backend arrays, array-likes, raw trees, and bound
-    :class:`~spacecore.TreeElement` values; validates membership according to
-    the context's check level.
-    """
-    if isinstance(x, TreeElement) or isinstance(space, TreeSpace):
-        x = _as_arrays(space, x, ctx)
-    else:
-        if ctx.ops.is_sparse(x):
-            raise TypeError(
-                "Sparse data is not supported here; densify it first "
-                "(e.g. ops.to_dense)."
-            )
-        x = ctx.asarray(x)
-    space.check_member(x)
-    return x
+    """Bind raw data or a converted element to the requested space."""
+    if ctx.ops.is_sparse(x):
+        raise TypeError("Sparse data is not supported here; densify it first (e.g. ops.to_dense).")
+    space = space.convert(ctx)
+    return space.element(_as_arrays(space, x, ctx))
 
 
 def _dispatch_cost(
@@ -138,7 +126,10 @@ def _dispatch_cost(
     if isinstance(domain, HermitianSpace):
         if ctx.ops.is_sparse(C):
             return HermitianCost.from_sparse(ctx.assparse(C), domain, ctx)
-        return HermitianCost.from_dense(ctx.asarray(C), domain, ctx)
+        if isinstance(C, Element) and isinstance(C.payload, Factors):
+            # Keep factored costs in their native representation.
+            return ElementCost(C, domain, ctx)
+        return HermitianCost.from_dense(C, domain, ctx)
     return ElementCost(C, domain, ctx)
 
 
@@ -183,9 +174,9 @@ class SDPProblem(ContextBound, PyTreeNode):
     operator is
     :math:`\mathcal{A} : \operatorname{dom}(\mathcal{A}) \to
     \operatorname{cod}(\mathcal{A})`, and
-    :math:`b \in \operatorname{cod}(\mathcal{A})`. Both :math:`C` and
-    :math:`b` are stored as plain elements of their spaces; primal and dual
-    variables are likewise plain elements of ``dom`` and ``cod``.
+    :math:`b \in \operatorname{cod}(\mathcal{A})`. The cost exposes its domain
+    element as ``C.element``. The right-hand side ``b`` is a codomain element.
+    Primal and dual variables are elements of ``dom`` and ``cod`` respectively.
 
     Think of this class as the common language between modeling code and
     solvers. It does not decide which algorithm to use. It only stores the
@@ -193,9 +184,9 @@ class SDPProblem(ContextBound, PyTreeNode):
     """
 
     def __init__(self,
-                 C: Cost | ArrayLike,
+                 C: Cost | Element | ArrayLike,
                  A: LinOp,
-                 b: ArrayLike,
+                 b: Element | ArrayLike,
                  ctx: Context | str | None = None,
                  ):
         r"""Create the problem data :math:`(C, \mathcal{A}, b)`.
@@ -256,13 +247,21 @@ class SDPProblem(ContextBound, PyTreeNode):
         """
         return self.C.inner(X)
 
+    @checked_method(in_space="cod")
     def dual_objective(self, y: Any) -> Any:
         r"""Evaluate the linear dual objective term :math:`\langle b, y\rangle` at a ``cod`` element."""
-        return self.ops.real(self.cod.inner(self.b, y))
+        return self._dual_objective_core(y)
 
+    def _dual_objective_core(self, y: Any) -> Any:
+        return self.ops.real(self.cod._inner_core(self.b.payload, y))
+
+    @checked_method(in_space="cod", out_space="dom")
     def dual_slack(self, y: Any) -> Any:
         r"""Return the dual slack :math:`\mathcal{A}^\dagger y - C` in ``dom``."""
-        return self.dom.axpy(-1.0, self.C.element, self.A.rapply(y))
+        return self._dual_slack_core(y)
+
+    def _dual_slack_core(self, y: Any) -> Any:
+        return self.dom._axpy_core(-1.0, self.C.element.payload, self.A._rapply_core(y))
 
     def feasibility_gap(self, X: Any) -> Any:
         r"""Return :math:`\mathcal{A}X - b`, the equality-constraint residual in ``cod``."""

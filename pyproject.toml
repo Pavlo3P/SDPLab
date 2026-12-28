@@ -17,8 +17,8 @@ dependencies = [
     "numpy",
     "scipy",
     "cvxpy",
-    "spacecore>=0.5.1,<0.6",
-    "spacecore-optimize",
+    "spacecore>=0.6.1,<0.7",
+    "spacecore-optimize>=0.0.3",
 ]
 
 keywords = [

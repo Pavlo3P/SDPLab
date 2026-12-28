@@ -38,8 +38,8 @@ class RegularizedSDPDualFunctional(Functional):
           \right],
         \qquad y \in \operatorname{cod}(\mathcal{A}).
 
-    Arguments and results are plain space elements (arrays, or raw trees on a
-    :class:`~spacecore.TreeSpace` codomain). This always reports the
+    Iterates and gradients are :class:`~spacecore.Element` objects of the
+    constraint codomain. This always reports the
     *maximization* objective; sign handling for minimizing optimizers lives on
     the bound view. :math:`\varepsilon` is supplied per call so a continuation
     schedule can vary it without rebuilding the functional; :meth:`bind` fixes
@@ -55,6 +55,9 @@ class RegularizedSDPDualFunctional(Functional):
         super(RegularizedSDPDualFunctional, self).__init__(problem.cod, ctx)
         self.problem = problem.convert(self.ctx)
         self.regularizer = regularizer.convert(self.ctx)
+        # Shared cores exchange payloads directly, so their spaces must agree.
+        if self.regularizer.space != self.problem.dom:
+            raise ValueError("The regularizer must act on the primal domain.")
 
     def slack(self, y: Any) -> Any:
         r"""Return the dual slack :math:`\mathcal{A}^\dagger y - C` in ``dom``."""
@@ -71,9 +74,9 @@ class RegularizedSDPDualFunctional(Functional):
         :meth:`bind` guarantees. The trailing ``*args``/``**kwargs`` keep this
         compatible with :class:`~spacecore.Functional` (``__call__``).
         """
-        dual_val = self.problem.dual_objective(y)
+        dual_val = self.problem._dual_objective_core(y)
         shift, value, _ = self.regularizer._legendre_parts(
-            self.slack(y), eps_val, normalized, gradient=False
+            self.problem._dual_slack_core(y), eps_val, normalized, gradient=False
         )
         # Cancel the common shift before subtracting the small regularization term.
         return (dual_val - shift) - value
@@ -89,12 +92,12 @@ class RegularizedSDPDualFunctional(Functional):
         and is pushed through :math:`\mathcal{A}` before combining with ``b``.
         """
         cod = self.problem.cod
-        dual_val = self.problem.dual_objective(y)
+        dual_val = self.problem._dual_objective_core(y)
         shift, reg_val, reg_grad = self.regularizer._legendre_parts(
-            self.slack(y), eps_val, normalized, gradient=True
+            self.problem._dual_slack_core(y), eps_val, normalized, gradient=True
         )
         val = (dual_val - shift) - reg_val
-        grad = cod.axpy(-1.0, self.problem.A.apply(reg_grad), self.problem.b)
+        grad = cod._axpy_core(-1.0, self.problem.A._apply_core(reg_grad), self.problem.b.payload)
         return val, grad
 
     def _grad_core(

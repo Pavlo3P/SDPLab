@@ -40,17 +40,16 @@ The measurement map is a dense tensor contraction and nothing more, so it is a
 from __future__ import annotations
 
 import numpy as np
-from spacecore import Context, DenseArray, DenseVectorSpace, HermitianSpace, NumpyOps, use_check_level
+from spacecore import Context, DenseArray, DenseVectorSpace, HermitianSpace, NumpyOps
 
 from ...problem import DenseConstraintOp, SDPProblem
 
 
-@use_check_level("none")
 def generate_qubit_tomography(
     M: DenseArray,
     b_obs: DenseArray,
-    atol: float = 0.0,
-    rtol: float = 0.0,
+    atol: float | None = None,
+    rtol: float | None = None,
     enforce_herm: bool = True,
     ctx: Context | str | None = None,
 ) -> SDPProblem:
@@ -109,12 +108,13 @@ def generate_qubit_tomography(
         raise ValueError(
             f"b_obs has length {b_obs.shape[0]}, but M has {M.shape[0]} observables."
         )
-    if not np.allclose(M, np.conj(np.swapaxes(M, -1, -2)), atol=atol, rtol=rtol):
-        raise ValueError("every observable M[i] must be Hermitian.")
-
     m, d = M.shape[0], M.shape[-1]
     dtype = "complex128" if np.iscomplexobj(M) else "float64"
     np_ctx = Context(NumpyOps(), dtype=dtype)
+
+    # Observables must be Hermitian even if membership checks on X are disabled.
+    if not HermitianSpace(d, np_ctx, atol=atol, rtol=rtol).is_hermitian(M):
+        raise ValueError("every observable M[i] must be Hermitian.")
 
     # Append Tr[X] = 1 as one extra measurement of the identity.
     M_full = np.concatenate([M.astype(dtype), np.eye(d, dtype=dtype)[None]], axis=0)

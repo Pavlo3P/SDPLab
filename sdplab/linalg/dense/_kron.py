@@ -58,10 +58,10 @@ def kron_sum(ctx: Context, blocks: DenseArray) -> DenseArray:
     N, d = blocks.shape[:2]
     if N == 0:
         return ops.zeros((1, 1), dtype=dtype)
-    I = ops.eye(d, dtype=dtype)
+    eye = ops.eye(d, dtype=dtype)
     K = blocks[0]
     # Append one site at a time. Only the final step needs full-size matrices.
     for k in range(1, N):
         prefix = ops.eye(K.shape[0], dtype=dtype)
-        K = ops.kron(K, I) + ops.kron(prefix, blocks[k])
+        K = ops.kron(K, eye) + ops.kron(prefix, blocks[k])
     return K

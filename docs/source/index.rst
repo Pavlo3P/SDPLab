@@ -47,8 +47,9 @@ Quick example
 
    # Or smooth it and optimize the dual.
    dual = RegularizedSDPDualFunctional(problem, EntropyReg(problem.dom))
-   result = run_regularized_solver(dual.bind(0.1), verbose=0)
-   X_eps = dual.primal_from_dual(result.dual, 0.1)
+   bound = dual.bind(0.1, normalized=True)
+   result = run_regularized_solver(bound, verbose=0)
+   X_eps = bound.primal_from_dual(result.dual)
 
 See :doc:`tutorials/building_problems` to assemble a problem from your own
 cost and constraint operator.

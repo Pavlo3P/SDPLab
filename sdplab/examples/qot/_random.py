@@ -23,18 +23,17 @@ therefore feasible by construction.
 from typing import Any, Optional, Tuple
 import numpy as np
 
-from spacecore import Context, NumpyOps, use_check_level
+from spacecore import Context, NumpyOps
 from ...special.qot import QOTConstraintOp
 from ...problem import SDPProblem
 
 
-@use_check_level("none")
 def generate_random_qot(
         d: int, N: int,
         proportions: tuple[float, ...],
         seed: Optional[int] = 0,
-        atol: float = 0.0,
-        rtol: float = 0.0,
+        atol: float | None = None,
+        rtol: float | None = None,
         enforce_herm: bool = True,
         ctx: Context | str | None = None
 ) -> Tuple[SDPProblem, Any]:
@@ -123,7 +122,7 @@ def generate_random_qot(
     Gamma = sum(p * np.outer(v, v.conj()) for p, v in zip(proportions, evecs.T))
     Gamma = (Gamma + Gamma.T.conj()) * .5
     qot_op = QOTConstraintOp(d=d, N=N, atol=atol, rtol=rtol, enforce_herm=enforce_herm, ctx=np_ctx)
-    marginals = qot_op.apply(Gamma)
+    marginals = qot_op.apply(qot_op.dom.element(Gamma))
 
     # Define QOT problem & convert to target ctx
     qot = SDPProblem(cost_matrix, qot_op, marginals, ctx=np_ctx)
@@ -131,6 +130,6 @@ def generate_random_qot(
         qot = qot.convert(ctx)
 
     # Move the example state onto the problem's context
-    state = qot.ctx.asarray(Gamma)
+    state = qot.dom.element(qot.ctx.asarray(Gamma))
 
     return qot, state

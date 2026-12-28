@@ -12,7 +12,7 @@ def test_complex_scalar_psd_block_and_matrix():
     ctx = Context(NumpyOps(), dtype="complex128")
     H = HermitianSpace(2, ctx)
     S = HermitianSpace(1, ctx)
-    V = TreeSpace((0, 0), (H, S), ctx=ctx)
+    V = TreeSpace((H, S))
     A = MatrixFreeLinOp(lambda x: x, lambda y: y, V, V)
     b = (ctx.asarray([[1., 0.5j], [-0.5j, 1.]]), ctx.asarray([[2.]]))
     p = SDPProblem(b, A, b, ctx)

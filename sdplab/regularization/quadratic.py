@@ -124,7 +124,7 @@ class QuadraticReg(Regularizer):
         which keeps this traceable.
         """
         ops = self.ops
-        u = self.eigval_space.flatten(scaled)
+        u = self.eigval_space._flatten_core(scaled)
         desc = -ops.sort(-u)
         # Native prefix sums keep the spectrum dtype and avoid a dense triangular matrix.
         css = desc.cumsum(0)
@@ -144,7 +144,7 @@ class QuadraticReg(Regularizer):
         returns a true value/gradient pair.
         """
         tau = self._simplex_threshold(scaled)
-        shifted = self.eigval_space.spectral_apply(
+        shifted = self.eigval_space._spectral_apply_core(
             scaled, lambda ev: self.phi_star(ev - tau)
         )
         return (tau + self._trace(shifted)) * val
@@ -157,6 +157,6 @@ class QuadraticReg(Regularizer):
         a full-rank spectrum divided by its trace.
         """
         tau = self._simplex_threshold(scaled)
-        return self.eigval_space.spectral_apply(
+        return self.eigval_space._spectral_apply_core(
             scaled, lambda ev: self.phi_star_prime(ev - tau)
         )

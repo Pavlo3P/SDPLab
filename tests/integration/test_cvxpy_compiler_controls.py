@@ -27,8 +27,10 @@ def _check(p, objective, constraints):
 
     x, y, model = run_cvxpy_solver(p, return_problem=True, **SCS)
     assert model.status == cp.OPTIMAL
-    p.dom.check_member(x)
-    p.cod.check_member(y)
+    assert x.space == p.dom
+    p.dom.check_member(x.payload)
+    assert y.space == p.cod
+    p.cod.check_member(y.payload)
     assert float(p.cod.norm(p.feasibility_gap(x))) < TOL
     assert np.min(p.dom.spectrum(x)) >= -TOL
     # SDPLab defines slack as A* y - C.
@@ -137,15 +139,15 @@ def test_matrix_shaped_outputs(np_ctx):
 def test_maxcut_diagonal():
     p = generate_max_cut(5, p=0.7, seed=3)
     X = cp.Variable((5, 5), symmetric=True)
-    _check(p, cp.trace(p.C.element @ X), [X >> 0, cp.diag(X) == np.ones(5)])
+    _check(p, cp.trace(p.C.element.value @ X), [X >> 0, cp.diag(X) == np.ones(5)])
 
 
 def test_qot_partial_trace():
     p, _ = generate_random_qot(2, 2, (0.6, 0.4), seed=3)
     X = cp.Variable((4, 4), hermitian=True)
-    _check(p, cp.real(cp.trace(p.C.element @ X)),
-           [X >> 0, cp.partial_trace(X, (2, 2), axis=1) == p.b[0],
-            cp.partial_trace(X, (2, 2), axis=0) == p.b[1]])
+    _check(p, cp.real(cp.trace(p.C.element.value @ X)),
+           [X >> 0, cp.partial_trace(X, (2, 2), axis=1) == p.b.value[0],
+            cp.partial_trace(X, (2, 2), axis=0) == p.b.value[1]])
 
 
 def test_forward_compilation_ignores_inconsistent_adjoint(np_ctx):
@@ -162,23 +164,23 @@ def test_forward_compilation_ignores_inconsistent_adjoint(np_ctx):
     x, y = run_cvxpy_solver(p, **SCS)
     assert float(p.primal_objective(x)) == pytest.approx(ref.value, abs=TOL)
     assert float(p.dual_objective(y)) == pytest.approx(ref.value, abs=TOL)
-    assert np.linalg.eigvalsh(x).min() >= -TOL
+    assert np.linalg.eigvalsh(x.value).min() >= -TOL
     assert float(p.cod.norm(p.feasibility_gap(x))) < TOL
     # The true slack uses the trace adjoint, independently of the supplied one.
-    assert np.linalg.eigvalsh(C - y[0] * np.eye(2)).min() >= -TOL
+    assert np.linalg.eigvalsh(C - y.value[0] * np.eye(2)).min() >= -TOL
 
 
 def test_nested_spaces_on_both_sides(np_ctx):
     H = HermitianSpace(2, np_ctx)
-    T = TreeSpace({"left": 0, "right": 0}, (H, H), ctx=np_ctx)
-    V = TreeSpace((0, 0), (H, T), ctx=np_ctx)
+    T = TreeSpace({"left": H, "right": H})
+    V = TreeSpace((H, T))
     A = MatrixFreeLinOp(lambda x: x, lambda y: y, V, V)
-    I = np.eye(2)
-    b = (I, {"left": 2 * I, "right": 3 * I})
-    C = (3 * I, {"left": 2 * I, "right": I})
+    eye = np.eye(2)
+    b = (eye, {"left": 2 * eye, "right": 3 * eye})
+    C = (3 * eye, {"left": 2 * eye, "right": eye})
     X, Y, Z = [cp.Variable((2, 2), PSD=True) for _ in range(3)]
     _check(SDPProblem(C, A, b, np_ctx), cp.trace(3 * X + 2 * Y + Z),
-           [X == I, Y == 2 * I, Z == 3 * I])
+           [X == eye, Y == 2 * eye, Z == 3 * eye])
 
 
 @pytest.mark.parametrize("dtype", ["float32", "complex64"])
