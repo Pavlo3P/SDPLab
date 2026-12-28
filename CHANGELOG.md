@@ -1,13 +1,39 @@
 # Changelog
 
-## [Unreleased]
+## [0.0.4] - 2026-12-28
 
-* SDPLab requires SpaceCore 0.6.1 and spacecore-optimize 0.0.3 or later.
-  Pass `Element` objects to problem methods and read solver outputs through
-  `.value`. Problem construction still accepts array data.
-* QOT and tomography use SpaceCore's dtype-dependent Hermitian tolerances.
-  Pass zero for both tolerances to require exact symmetry.
-* Matrix-free CVXPY export and dual recovery account for the codomain metric.
+Requires `spacecore >= 0.6.1, < 0.7` and `spacecore-optimize >= 0.0.3`.
+
+### Changed
+
+- Problem methods take `Element` objects, and solver outputs are read through `.value`.
+  Problem construction still accepts array data.
+- QOT and tomography use SpaceCore's dtype-dependent Hermitian tolerances. Pass zero for
+  both tolerances to require exact symmetry.
+- `BoundDualFunctional.primal_from_dual` follows the form the dual was bound with. It
+  defaulted to `normalized=True` while `bind` defaults to `normalized=False`, so the default
+  bind, solve and recover path returned a unit-trace primal for a problem of another trace.
+  An explicit `normalized=` still selects either form.
+- `RegularizedSDPDualFunctional` and `BoundDualFunctional` implement `_value_core`,
+  `_grad_core` and `_value_and_grad_core`. SpaceCore refuses a public override of `value` or
+  `grad`, so a subclass overrides the cores.
+
+### Fixed
+
+- Matrix-free CVXPY export and dual recovery account for the codomain metric.
+- A sparse constraint or cost held as JAX BCOO or Torch COO reaches CVXPY. It failed on
+  array conversion before. The solve returns its results on the input backend.
+- A fixed-trace QOT dual keeps its mass when the spectrum is shifted.
+- A `BoundDualFunctional` rebuilt from its pytree keeps its codomain, so `jax.jit` of a
+  negated bound QOT loss no longer raises `AttributeError`.
+- A QOT dual compiled with `torch.compile` can be reused after the number of sites changes.
+- The CVXPY solver handles nested spaces on both sides, complex scalar PSD blocks, and
+  tree-valued leaves in the cost and the right-hand side.
+
+### Tests
+
+- A constructed entropy problem with a known solution runs through NumPy with SciPy, JAX
+  with SciPy, and JAX with Optax on a weighted tree.
 
 ## [0.0.3] - 2026-10-18
 
